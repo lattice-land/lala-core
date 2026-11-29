@@ -17,7 +17,7 @@ bool is_constant_var(const F& x) {
 template <class F>
 int value_of_constant(const F& x) {
   assert(is_constant_var(x));
-  std::string varname = x.lv().str().substr(11);
+  std::string varname = x.lv().str().substr(13);
   varname[0] = varname[0] == 'm' ? '-' : varname[0];
   return std::stoi(varname);
 }
@@ -63,14 +63,21 @@ private:
     else if(varname.starts_with("__VAR_B_")) {
       introduced_bool_vars = std::max((unsigned int)std::stoul(varname.substr(8))+1, introduced_bool_vars);
     }
+    else if(varname.starts_with("__VAR_R_")) { 
+      introduced_real_vars = std::max((unsigned int)std::stoul(varname.substr(8))+1, introduced_real_vars);
+    }
   }
 
 public:
-  /** The environment is helpful to recover the sort of the free variables. */
-  Ternarizer(const Env& env):
+  /** The environment is helpful to recover the sort of the free variables. 
+      const bool is_using_z: it is an indicator to represent whether the underlying abstract domain is over integer or not.
+  */
+  Ternarizer(const Env& env, const bool is_using_z):
     introduced_int_vars(0),
     introduced_bool_vars(0),
+    introduced_real_vars(0), 
     introduced_constants(0),
+    is_using_z(is_using_z),
     env(env)
   {
     /** We skip all the temporary variables already created in the environment. */
@@ -85,9 +92,12 @@ private:
   battery::vector<F, allocator_type> existentials;
   /** The position in `existentials` of each variable. */
   std::unordered_map<SymID, int> name2exists;
+  std::unordered_map<std::string, logic_real> realconstants;
   unsigned int introduced_int_vars;
   unsigned int introduced_bool_vars;
+  unsigned int introduced_real_vars; 
   unsigned int introduced_constants;
+  bool is_using_z;
 
   F introduce_var(const std::string& name, auto sort, bool constant) {
     SymID var_name(name);
@@ -98,6 +108,7 @@ private:
     if(constant) { introduced_constants++; }
     else if(sort.is_int()) { introduced_int_vars++; }
     else if(sort.is_bool()) { introduced_bool_vars++; }
+    else if(sort.is_real()) { introduced_real_vars++; } 
     return F::make_lvar(UNTYPED, var_name);
   }
 
@@ -111,11 +122,36 @@ private:
     return introduce_var(name, Sort<allocator_type>(Sort<allocator_type>::Bool), false);
   }
 
+  F introduce_real_var() {
+    std::string name = "__VAR_R_" + std::to_string(introduced_real_vars);
+    return introduce_var(name, Sort<allocator_type>(Sort<allocator_type>::Real), false);
+  }
+
 public:
   F ternarize_constant(const F& f) {
-    assert(f.is(F::Z) || f.is(F::B));
-    auto index = f.to_z();
-    std::string name = "__CONSTANT_" + (index < 0 ? std::string("m") : std::string("")) + std::to_string(abs(index));
+    assert(f.is(F::Z) || f.is(F::B) || f.is(F::R));
+    std::string name;
+    if (f.is(F::Z) || f.is(F::B)) {
+      auto value = f.to_z(); 
+      name = "__CONSTANT_Z_" + (value < 0 ? std::string("m") : std::string("")) + std::to_string(std::abs(value));
+    }
+    else {
+      auto value = f.to_r();
+      double lb = battery::get<0>(value);
+      bool is_existing = false;
+      for (const auto& it : realconstants) {
+        if (it.second == value) {
+          name = it.first;
+          is_existing = true;
+          break;
+        }
+      }
+      if (!is_existing) {
+        name = "__CONSTANT_R_" + std::to_string(introduced_constants) + (lb < 0 ? std::string("_m") : std::string("_")) + std::to_string(std::abs(lb));
+        realconstants[name] = value;
+      }
+    }
+
     // if the constant is already a logical variable, we return it.
     SymID var_name(name);
     if (name2exists.contains(var_name) || env.contains(var_name)) {
@@ -124,6 +160,26 @@ public:
     auto var = introduce_var(name, f.sort().value(), true);
     conjunction.push_back(F::make_binary(var, ZEQ, f));
     return var;
+  }
+
+  F create_constant(F x) {
+    if(realconstants.contains(x.lv().data()) && !is_using_z) {
+      return F::make_real(realconstants[x.lv().data()]);
+    }
+    else if (is_constant_var(x) && is_using_z) {
+      return F::make_z(value_of_constant(x));
+    }
+    return x;
+  }
+
+  F create_constant(int value) {
+    if (is_using_z) return F::make_z(value);
+    return F::make_real(value, value);
+  }
+
+  int value_of_real_constant(F x) {
+    if (is_using_z) return value_of_constant(x);
+    return battery::get<0>(realconstants[x.lv().data()]);
   }
 
 private:
@@ -138,10 +194,6 @@ private:
       if(value_of_constant(x) == 0) {
         conjunction.push_back(F::make_binary(yv, ZGT, zv));
       }
-      else {
-        conjunction.push_back(F::make_binary(yv, sig, zv));
-      }
-      return true;
     }
     return false;
   }
@@ -215,7 +267,7 @@ private:
     }
   }
 
-  bool is_boolean(const F& f) {
+  bool is_sort(const F& f, auto sort) {
     assert(f.is(F::LV));
     auto it = name2exists.find(f.lv());
     if(it != name2exists.end()) {
@@ -231,9 +283,12 @@ private:
     return false;
   }
 
-  /** Let `t` be a variable in a logical context, e.g. X OR Y.
-   * If `t` is an integer, the semantics is that `t` is true whenever `t != 0`, and not only when `t == 1`.
-   */
+  bool is_boolean(const F& f) { return is_sort(f, Sort<allocator_type>(Sort<allocator_type>::Bool)); }
+
+  bool is_int(const F& f) { return is_sort(f, Sort<allocator_type>(Sort<allocator_type>::Int)); }
+
+  bool is_real(const F& f) { return is_sort(f, Sort<allocator_type>(Sort<allocator_type>::Real))}
+
   F booleanize(const F& t, Sig sig) {
     if(is_logical(sig) && !is_boolean(t)) {
       return ternarize(F::make_binary(t, ZNEQ, F::make_z(0)));
@@ -282,6 +337,7 @@ private:
       toplevel = false;
       almost_ternary = true;
     }
+
     t1 = ternarize(f.seq(0));
     t1 = booleanize(t1, f.sig());
     t2 = ternarize(f.seq(1));
@@ -289,13 +345,16 @@ private:
     if(!almost_ternary) {
     /** We don't need to create t0 for these formulas at toplevel. */
       if(toplevel && (f.sig() == ZNEQ || f.sig() == XOR || f.sig() == IMPLY || f.sig() == ZGT || f.sig() == ZLT)) {}
-      else if(is_logical(f.sig()) || is_predicate(f.sig())
+      else if(is_using_z && is_logical(f.sig()) || is_predicate(f.sig())
         || ((f.sig() == ZMIN || f.sig() == ZMAX) && is_boolean(t1) && is_boolean(t2)))
       {
-        t0 = toplevel ? ternarize_constant(F::make_z(1)) : introduce_bool_var();
+        t0 = toplevel ? ternarize_constant(create_constant(1)) : introduce_bool_var();
+      } 
+      else if (is_using_z && !is_real(t1) && !is_real(t2)) {
+        t0 = toplevel ? ternarize_constant(create_constant(1)) : introduce_int_var();
       }
-      else {
-        t0 = toplevel ? ternarize_constant(F::make_z(1)) : introduce_int_var();
+      else { 
+        t0 = toplevel ? ternarize_constant(create_constant(1)) : introduce_real_var();
       }
     }
     switch(f.sig()) {
@@ -401,6 +460,13 @@ private:
     else if (f.is(F::S)) {
       return f;
     }
+    else if (f.is(F::R)) {
+      if (toplevel){
+        auto fitv = f.to_r();
+        return battery::get<0>(fitv) != 0.0 && battery::get<1>(fitv) != 0.0 ? create_constant(1) : create_constant(0);
+      }
+      return ternarize_constant(f);
+    }
     else if (f.is_unary()) {
       return ternarize_unary(f, toplevel);
     }
@@ -466,8 +532,8 @@ public:
  * In this form, Booleans are integers in {0,1}: `BOOL2INT` is erased and `INT2BOOL(x)` becomes `x != 0`.
  */
 template <class F, class Env = VarEnv<battery::standard_allocator>>
-F ternarize(const F& f, const Env& env = Env(), const std::vector<int>& constants = {}) {
-  impl::Ternarizer<F, Env> ternarizer(env);
+F ternarize(const F& f, const Env& env = Env(), const bool is_using_z = true, const std::vector<int>& constants = {}) {
+  impl::Ternarizer<F, Env> ternarizer(env, is_using_z);
   for(int c : constants) {
     ternarizer.ternarize_constant(F::make_z(c));
   }
