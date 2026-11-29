@@ -9,8 +9,7 @@ namespace lala {
 template <class F>
 bool is_constant_var(const F& x) {
   if(x.is(F::LV)) {
-    std::string varname(x.lv().data());
-    return varname.starts_with("__CONSTANT_");
+    return x.lv().str().starts_with("__CONSTANT_");
   }
   return false;
 }
@@ -18,8 +17,7 @@ bool is_constant_var(const F& x) {
 template <class F>
 int value_of_constant(const F& x) {
   assert(is_constant_var(x));
-  std::string varname(x.lv().data());
-  varname = varname.substr(13);
+  std::string varname = x.lv().str().substr(13);
   varname[0] = varname[0] == 'm' ? '-' : varname[0];
   return std::stoi(varname);
 }
@@ -27,7 +25,7 @@ int value_of_constant(const F& x) {
 template <class F>
 CUDA bool is_tnf(const F& f) {
   return f.is_binary() && f.seq(0).is_variable() &&
-    (f.sig() == EQ || f.sig() == EQUIV) &&
+    (f.sig() == ZEQ || f.sig() == EQUIV) &&
     f.seq(1).is_binary() && f.seq(1).seq(0).is_variable() &&
     f.seq(1).seq(1).is_variable();
 }
@@ -40,17 +38,21 @@ class Ternarizer
 public:
   using allocator_type = battery::standard_allocator;
 
+  static bool is_neq(Sig sig) {
+    return sig == ZNEQ || sig == RNEQ || sig == NEQ;
+  }
+
   /** A constraint is in extended ternary form if it is either unary (without NEQ, IN) or of the form `x = (y <op> z)`. */
   static bool is_extended_ternary_form(const F& f) {
     int vars = num_vars(f);
-    return (vars == 1 && (f.is(F::E) || (f.is_binary() && f.sig() != NEQ && f.sig() != IN && (f.seq(0).is_variable() || f.seq(1).is_variable()) && (f.seq(0).is_constant() || f.seq(1).is_constant())))) ||
-      (vars == 3 && f.is_binary() && f.sig() == EQ &&
+    return (vars == 1 && (f.is(F::E) || (f.is_binary() && !is_neq(f.sig()) && f.sig() != IN && (f.seq(0).is_variable() || f.seq(1).is_variable()) && (f.seq(0).is_constant() || f.seq(1).is_constant())))) ||
+      (vars == 3 && f.is_binary() && f.sig() == ZEQ &&
          ((f.seq(0).is_variable() && f.seq(1).is_binary() && is_ternary_op(f.seq(1).sig()) && f.seq(1).seq(0).is_variable() && f.seq(1).seq(1).is_variable())
        || (f.seq(1).is_variable() && f.seq(0).is_binary() && is_ternary_op(f.seq(0).sig()) && f.seq(0).seq(0).is_variable() && f.seq(0).seq(1).is_variable())));
   }
 
   static bool is_ternary_op(Sig sig) {
-    return sig == MAX || sig == MIN || sig == EQ || sig == LEQ || (!is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig));
+    return sig == ZMAX || sig == ZMIN || sig == ZEQ || sig == ZLEQ || (!is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig) && !is_conversion(sig));
   }
 
 private:
@@ -80,7 +82,7 @@ public:
   {
     /** We skip all the temporary variables already created in the environment. */
     for(int i = 0; i < env.num_vars(); ++i) {
-      introduce_existing_var(std::string(env[i].name.data()));
+      introduce_existing_var(env[i].name.str());
     }
   }
 
@@ -88,7 +90,8 @@ private:
   const Env& env;
   battery::vector<F, allocator_type> conjunction;
   battery::vector<F, allocator_type> existentials;
-  std::unordered_map<std::string, int> name2exists;
+  /** The position in `existentials` of each variable. */
+  std::unordered_map<SymID, int> name2exists;
   std::unordered_map<std::string, logic_real> realconstants;
   unsigned int introduced_int_vars;
   unsigned int introduced_bool_vars;
@@ -96,13 +99,13 @@ private:
   unsigned int introduced_constants;
   bool is_using_z;
 
-  F introduce_var(const std::string& name, auto sort, bool is_constant) {
-    auto var_name = LVar<allocator_type>(name.data());
-    assert(!env.contains(name.data()));
+  F introduce_var(const std::string& name, auto sort, bool constant) {
+    SymID var_name(name);
+    assert(!env.contains(var_name));
     existentials.push_back(F::make_exists(UNTYPED, var_name, sort));
-    assert(!name2exists.contains(name));
-    name2exists[name] = existentials.size() - 1;
-    if(is_constant) { introduced_constants++; }
+    assert(!name2exists.contains(var_name));
+    name2exists[var_name] = existentials.size() - 1;
+    if(constant) { introduced_constants++; }
     else if(sort.is_int()) { introduced_int_vars++; }
     else if(sort.is_bool()) { introduced_bool_vars++; }
     else if(sort.is_real()) { introduced_real_vars++; } 
@@ -150,11 +153,12 @@ public:
     }
 
     // if the constant is already a logical variable, we return it.
-    if (name2exists.contains(name) || env.contains(name.data())) {
-      return F::make_lvar(UNTYPED, LVar<allocator_type>(name.data()));
+    SymID var_name(name);
+    if (name2exists.contains(var_name) || env.contains(var_name)) {
+      return F::make_lvar(UNTYPED, var_name);
     }
     auto var = introduce_var(name, f.sort().value(), true);
-    conjunction.push_back(F::make_binary(var, EQ, f));
+    conjunction.push_back(F::make_binary(var, ZEQ, f));
     return var;
   }
 
@@ -182,18 +186,13 @@ private:
   /** Create a unary formula if the ternary formula can be simplified. */
   bool simplify_to_unary(F x, F y, Sig sig, F z) {
     /** Unary constraint of the form `1 <=> x <= 5`, `0 <=> x <= 5` or `1 <=> x == 5`   */
-    if (is_constant_var(x)) {
-      auto yv = create_constant(y);
-      auto zv = create_constant(z);
-      if (is_constant_var(y) || is_constant_var(z)) {
-        if ((sig == EQ || sig == LEQ) && value_of_real_constant(x) == 1.0) {
-          conjunction.push_back(F::make_binary(yv, sig, zv));
-          return true;
-        } 
-        else if (sig == LEQ && value_of_real_constant(x) == 0.0) { 
-          conjunction.push_back(F::make_binary(yv, GT, zv));
-          return true;
-        } 
+    if(is_constant_var(x) && (is_constant_var(y) || is_constant_var(z)) &&
+      (sig == ZLEQ || (sig == ZEQ && value_of_constant(x) == 1)))
+    {
+      auto yv = is_constant_var(y) ? F::make_z(value_of_constant(y)) : y;
+      auto zv = is_constant_var(z) ? F::make_z(value_of_constant(z)) : z;
+      if(value_of_constant(x) == 0) {
+        conjunction.push_back(F::make_binary(yv, ZGT, zv));
       }
     }
     return false;
@@ -204,13 +203,13 @@ private:
     if(simplify_to_unary(x,y,sig,z)) {
       return x;
     }
-    if(sig == SUB) {
+    if(sig == ZSUB) {
       /** We simplify x = y - z into y = x + z. */
-      conjunction.push_back(F::make_binary(y, EQ, F::make_binary(x, ADD, z)));
+      conjunction.push_back(F::make_binary(y, ZEQ, F::make_binary(x, ZADD, z)));
       return x;
     }
     /** If the simplification was not possible, we add the ternary constraint. */
-    conjunction.push_back(F::make_binary(x, EQ, F::make_binary(y, sig, z)));
+    conjunction.push_back(F::make_binary(x, ZEQ, F::make_binary(y, sig, z)));
     return x;
   }
 
@@ -218,35 +217,43 @@ private:
     F x = ternarize(f.seq(0));
     switch(f.sig()) {
       /** -x ~~> t = 0 - x */
-      case NEG: {
-        F t = push_ternary(is_using_z ? introduce_int_var() : introduce_real_var(), ternarize(create_constant(0)), SUB, x);
+      case ZNEG: {
+        F t = push_ternary(introduce_int_var(), ternarize(F::make_z(0)), ZSUB, x);
         if(toplevel) {
-          return ternarize(F::make_binary(t, NEQ, create_constant(0)), true);
+          return ternarize(F::make_binary(t, ZNEQ, F::make_z(0)), true);
         }
         return t;
       }
       /** |x| ~~> t1 = 0 - x /\ t2 = max(x, t1) /\ t2 >= 0 */
-      case ABS: {
-        F t1 = ternarize(F::make_unary(NEG, x));
-        F t2 = is_using_z ? introduce_int_var() : introduce_real_var();
-        compute(F::make_binary(t2, EQ, F::make_binary(x, MAX, t1)));
-        compute(F::make_binary(t2, GEQ, create_constant(0)));
+      case ZABS: {
+        F t1 = ternarize(F::make_unary(ZNEG, x));
+        F t2 = introduce_int_var();
+        compute(F::make_binary(t2, ZEQ, F::make_binary(x, ZMAX, t1)));
+        compute(F::make_binary(t2, ZGEQ, F::make_z(0)));
         if(toplevel) {
-          return ternarize(F::make_binary(t2, NEQ, create_constant(0)), true);
+          return ternarize(F::make_binary(t2, ZNEQ, F::make_z(0)), true);
         }
         return t2;
       }
       /** NOT x ~~> ternarize(x = 0) ~~> t = (x = 0) */
-      case NOT: return ternarize(F::make_binary(x, EQ, create_constant(0)), toplevel);
-      case ADD:
-      case MUL:
-      case AND:
-      case OR: {
+      case NOT: {
+        /** At toplevel, `not x` holds when `x = 0` (for a Boolean in {0,1} as for an integer, which is true when different from 0). */
         if(toplevel) {
-          return ternarize(F::make_binary(x, NEQ, create_constant(0)), true);
+          compute(F::make_binary(x, ZEQ, F::make_z(0)));
+          return x;
+        }
+        return ternarize(F::make_binary(x, ZEQ, F::make_z(0)));
+      }
+      /** In the ternary form, Booleans are integers in {0,1}, hence `bool2int(x)` is `x`. */
+      case BOOL2INT: {
+        /** At toplevel, `bool2int(x)` holds when `x = 1`. */
+        if(toplevel) {
+          compute(F::make_binary(x, ZEQ, F::make_z(1)));
         }
         return x;
       }
+      /** int2bool(x) ~~> ternarize(x != 0) */
+      case INT2BOOL: return ternarize(F::make_binary(x, ZNEQ, F::make_z(0)), toplevel);
       case MINIMIZE:
       case MAXIMIZE: {
         conjunction.push_back(F::make_unary(f.sig(), x));
@@ -262,18 +269,14 @@ private:
 
   bool is_sort(const F& f, auto sort) {
     assert(f.is(F::LV));
-    std::string varname(f.lv().data());
-    if (name2exists.contains(varname)) {
-      if (sort.is_bool()) { return battery::get<1>(existentials[name2exists[varname]].exists()).is_bool(); }
-      else if (sort.is_int()) { return battery::get<1>(existentials[name2exists[varname]].exists()).is_int(); } 
-      else if (sort.is_real()) { return battery::get<1>(existentials[name2exists[varname]].exists()).is_real(); }
+    auto it = name2exists.find(f.lv());
+    if(it != name2exists.end()) {
+      return battery::get<1>(existentials[it->second].exists()).is_bool();
     }
     else {
-      auto var_opt = env.variable_of(varname.data());
-      if (var_opt.has_value()) {
-        if (sort.is_bool()) { return var_opt->get().sort.is_bool(); }
-        else if (sort.is_int()) { return var_opt->get().sort.is_int(); } 
-        else if (sort.is_real()) { return var_opt->get().sort.is_real(); } 
+      auto var_opt = env.variable_of(f.lv());
+      if(var_opt.has_value()) {
+        return var_opt->get().sort.is_bool();
       }
     }
     assert(false); // undeclared variable.
@@ -287,8 +290,8 @@ private:
   bool is_real(const F& f) { return is_sort(f, Sort<allocator_type>(Sort<allocator_type>::Real))}
 
   F booleanize(const F& t, Sig sig) {
-    if(is_logical(sig) && !is_boolean(t)){
-      return ternarize(F::make_binary(t, EQ, create_constant(1)));
+    if(is_logical(sig) && !is_boolean(t)) {
+      return ternarize(F::make_binary(t, ZNEQ, F::make_z(0)));
     }
     return t;
   }
@@ -321,13 +324,13 @@ private:
      * We set t0 to be the variable and proceeds. */
     if((((f.seq(0).is_variable() || f.seq(0).is_constant()) && f.seq(1).is_binary())
      ||((f.seq(1).is_variable() || f.seq(1).is_constant()) && f.seq(0).is_binary()))
-     && (f.sig() == EQUIV || f.sig() == EQ))
+     && (f.sig() == EQUIV || f.sig() == ZEQ))
     {
       int left = f.seq(0).is_binary();
       int right = f.seq(1).is_binary();
       /** If a IN constraint appears on the right side, we decompose it here and immediately call ternarize again. */
       if(f.seq(right).sig() == IN) {
-        return ternarize(F::make_binary(f.seq(left), EQ, decompose_in_constraint(f.seq(right))), toplevel);
+        return ternarize(F::make_binary(f.seq(left), f.sig(), decompose_in_constraint(f.seq(right))), toplevel);
       }
       t0 = ternarize(f.seq(left));
       f = f.seq(right);
@@ -341,10 +344,9 @@ private:
     t2 = booleanize(t2, f.sig());
     if(!almost_ternary) {
     /** We don't need to create t0 for these formulas at toplevel. */
-      if(toplevel && (f.sig() == NEQ || f.sig() == XOR || f.sig() == IMPLY || f.sig() == GT || f.sig() == LT)) {}
-      else if(is_using_z && (is_logical(f.sig()) || is_predicate(f.sig()))
-        || ((f.sig() == MIN || f.sig() == MAX) && is_boolean(t1))
-        && is_boolean(t2)))
+      if(toplevel && (f.sig() == ZNEQ || f.sig() == XOR || f.sig() == IMPLY || f.sig() == ZGT || f.sig() == ZLT)) {}
+      else if(is_using_z && is_logical(f.sig()) || is_predicate(f.sig())
+        || ((f.sig() == ZMIN || f.sig() == ZMAX) && is_boolean(t1) && is_boolean(t2)))
       {
         t0 = toplevel ? ternarize_constant(create_constant(1)) : introduce_bool_var();
       } 
@@ -357,47 +359,47 @@ private:
     }
     switch(f.sig()) {
       case AND:
-      case MIN: return push_ternary(t0, t1, MIN, t2);
+      case ZMIN: return push_ternary(t0, t1, ZMIN, t2);
       case OR:
-      case MAX: return push_ternary(t0, t1, MAX, t2);
-      case EQ:
-      case EQUIV: return push_ternary(t0, t1, EQ, t2);
+      case ZMAX: return push_ternary(t0, t1, ZMAX, t2);
+      case ZEQ:
+      case EQUIV: return push_ternary(t0, t1, ZEQ, t2);
       // x xor y ~~> t1 = not t2 /\ t1 = (x = y)
-      case NEQ:
+      case ZNEQ:
       case XOR: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(create_constant(0)), t1, EQ, t2);
+          return push_ternary(ternarize_constant(F::make_z(0)), t1, ZEQ, t2);
         }
-        push_ternary(ternarize(F::make_unary(NOT, t0)), t1, EQ, t2);
+        push_ternary(ternarize(F::make_unary(NOT, t0)), t1, ZEQ, t2);
         return t0;
       }
       case IMPLY: return ternarize(F::make_binary(F::make_unary(NOT, t1), OR, t2), toplevel);
-      case LEQ: return push_ternary(t0, t1, LEQ, t2);
+      case ZLEQ: return push_ternary(t0, t1, ZLEQ, t2);
       // x >= y ~~> y <= x
-      case GEQ: return push_ternary(t0, t2, LEQ, t1);
+      case ZGEQ: return push_ternary(t0, t2, ZLEQ, t1);
       // x > y ~~> !(x <= y)
-      case GT: {
+      case ZGT: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(create_constant(0)), t1, LEQ, t2);
+          return push_ternary(ternarize_constant(F::make_z(0)), t1, ZLEQ, t2);
         }
-        push_ternary(ternarize(F::make_unary(NOT, t0)), t1, LEQ, t2);
+        push_ternary(ternarize(F::make_unary(NOT, t0)), t1, ZLEQ, t2);
         return t0;
       }
       // x < y ~~> y > x ~~> !(y <= x)
-      case LT: {
+      case ZLT: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(create_constant(0)), t2, LEQ, t1);
+          return push_ternary(ternarize_constant(F::make_z(0)), t2, ZLEQ, t1);
         }
-        push_ternary(ternarize(F::make_unary(NOT, t0)), t2, LEQ, t1);
+        push_ternary(ternarize(F::make_unary(NOT, t0)), t2, ZLEQ, t1);
         return t0;
       }
       // x mod y ~~> x - y * (x div y)
-      case TMOD:
-      case EMOD:
-      case FMOD:
-      case CMOD: {
+      case ZTMOD:
+      case ZEMOD:
+      case ZFMOD:
+      case ZCMOD: {
         Sig div_sig = corresponding_z_division(f.sig());
-        return push_ternary(t1, t0, ADD, ternarize(F::make_binary(t2, MUL, F::make_binary(t1, div_sig, t2)), false));
+        return push_ternary(t1, t0, ZADD, ternarize(F::make_binary(t2, ZMUL, F::make_binary(t1, div_sig, t2)), false));
       }
       default: {
         return push_ternary(t0, t1, f.sig(), t2);
@@ -439,7 +441,13 @@ private:
   F ternarize(const F& f, bool toplevel = false) {
     if (f.is_variable()) {
       if(toplevel) {
-        return ternarize(F::make_binary(f, NEQ, create_constant(0)), true);
+        /** A Boolean variable is in {0,1}, hence it holds when `f = 1`. */
+        if(is_boolean(f)) {
+          compute(F::make_binary(f, ZEQ, F::make_z(1)));
+          return f;
+        }
+        /** An integer variable holds when it is different from 0. */
+        return ternarize(F::make_binary(f, ZNEQ, F::make_z(0)), true);
       }
       return f;
     }
@@ -484,14 +492,14 @@ public:
     }
     else if(f.is(F::E)) {
       existentials.push_back(f);
-      std::string varname(battery::get<0>(f.exists()).data());
-      name2exists[varname] = existentials.size() - 1;
+      SymID var_name = battery::get<0>(f.exists());
+      name2exists[var_name] = existentials.size() - 1;
       /** If ternarize has been called before, some temporary variables __VAR_Z_* and __VAR_B_* might already have been created.
        * In that case, we need to update the counters to avoid conflicts.
        * This is not perfect, because it requires existential quantifier to be in the beginning of the formula (before we introduce any variable).
        * For more robustness, we should rename the variables in the formula, if introduced_int_vars >= X in __VAR_Z_X.
        */
-      introduce_existing_var(varname);
+      introduce_existing_var(var_name.str());
     }
     else if(!f.is(F::ESeq) && !is_extended_ternary_form(f)) {
       ternarize(f, true);
@@ -519,7 +527,9 @@ public:
 /**
  * Given a formula `f`, we transform it into a conjunction of formulas of this form:
  * 1. `x <op> c` where `c` is a constant.
- * 2. `x = (y <op> z)` where `<op>` is a binary operator, either arithmetic or a comparison (`=`, `<=`).
+ * 2. `x = (y <op> z)` where `<op>` is a binary integer operator, either arithmetic or a comparison (`ZEQ`, `ZLEQ`).
+ * This ternary form is used by the lala-pc/PIR solver.
+ * In this form, Booleans are integers in {0,1}: `BOOL2INT` is erased and `INT2BOOL(x)` becomes `x != 0`.
  */
 template <class F, class Env = VarEnv<battery::standard_allocator>>
 F ternarize(const F& f, const Env& env = Env(), const bool is_using_z = true, const std::vector<int>& constants = {}) {

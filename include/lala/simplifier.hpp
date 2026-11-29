@@ -159,23 +159,17 @@ public:
   // `f` must be a formula from `formulas`.
   CUDA AVar var_of(const TFormula<allocator_type>& f) const {
     using F = TFormula<allocator_type>;
-    if(f.is(F::LV)) {
-      assert(env.variable_of(f.lv()).has_value());
-      assert(env.variable_of(f.lv())->get().avar_of(store_aty).has_value());
-      return env.variable_of(f.lv())->get().avar_of(store_aty).value();
-    }
-    else {
-      assert(f.is(F::V));
-      assert(env[f.v()].avar_of(store_aty).has_value());
-      return env[f.v()].avar_of(store_aty).value();
-    }
+    assert(f.is(F::LV));
+    assert(env.variable_of(f.lv()).has_value());
+    assert(env.variable_of(f.lv())->get().avar_of(store_aty).has_value());
+    return env.variable_of(f.lv())->get().avar_of(store_aty).value();
   }
 
 public:
   /** Print the abstract universe of `vname` taking into account simplifications (representative variable and constant).
   */
-  template <class Alloc, class Abs, class Env>
-  CUDA void print_variable(const LVar<Alloc>& vname, const Env& benv, const Abs& b) const {
+  template <class Abs, class Env>
+  CUDA void print_variable(SymID vname, const Env& benv, const Abs& b) const {
     assert(env.variable_of(vname).has_value());
     const auto& local_var = env.variable_of(vname)->get();
     assert(local_var.avar_of(store_aty).has_value());
@@ -317,7 +311,7 @@ public:
           std::swap(y, z);
         }
         switch(sig) {
-          case ADD: {
+          case ZADD: {
             /** x = x + z -> z = 0 and  x = y + x -> y = 0 */
             if(x == y || x == z) {
               int y2 = x == y ? z : y;
@@ -332,12 +326,12 @@ public:
             else if(y == z) {
               tnf[i].seq(1) = F::make_binary(
                 F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, y})),
-                MUL,
-                F::make_lvar(UNTYPED, LVar<allocator_type>("__CONSTANT_2")));
+                ZMUL,
+                F::make_lvar(UNTYPED, SymID("__CONSTANT_2")));
             }
             break;
           }
-          case MUL: {
+          case ZMUL: {
             /** x = x * k -> x = 0 (if k != 1), true otherwise. */
             if(x == y && z_is_c) {
               if(vstore[z] != ONE) {
@@ -368,7 +362,7 @@ public:
             }
             break;
           }
-          case EDIV: {
+          case ZEDIV: {
             /** x = 1/x -> x \in {-1,1} (over-approximated so the constraint cannot not eliminated) */
             if(vstore[y] == ONE && x == z) {
               has_changed |= vstore[x].meet(universe_type(-1,1));
@@ -391,7 +385,7 @@ public:
             }
             break;
           }
-          case EMOD: {
+          case ZEMOD: {
             /** x = x mod x -> x = 0 */
             if(x == y && y == z) {
               vstore[x].meet(ZERO);
@@ -412,8 +406,8 @@ public:
             }
             break;
           }
-          case MIN:
-          case MAX: {
+          case ZMIN:
+          case ZMAX: {
             /** x = min/max(y, y) -> x = y */
             if(y == z) {
               replace_by_equivalence(x, y, i, stats.eliminated_constraints_by_as());
@@ -423,19 +417,19 @@ public:
             else if(x == y || x == z) {
               int y2 = x == y ? z : y;
               int x2 = x;
-              if(sig == MAX) {
+              if(sig == ZMAX) {
                 std::swap(x2, y2);
               }
-              tnf[i].seq(0) = F::make_lvar(UNTYPED, LVar<allocator_type>("__CONSTANT_1"));
+              tnf[i].seq(0) = F::make_lvar(UNTYPED, SymID("__CONSTANT_1"));
               tnf[i].seq(1) = F::make_binary(
                 F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, x2})),
-                LEQ,
+                ZLEQ,
                 F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, y2})));
             }
             break;
           }
           case EQUIV:
-          case EQ: {
+          case ZEQ: {
             if(vstore[x] == ONE) {
               replace_by_equivalence(y, z, i, stats.eliminated_equality_constraints());
             }
@@ -458,7 +452,7 @@ public:
             }
             break;
           }
-          case LEQ: {
+          case ZLEQ: {
             /** x = (x <= k) -> x = 0 (k < 0), x = 1 (k > 0), false (k = 0) */
             if(x == y && z_is_c) {
               int k = vstore[z].lb();
@@ -597,12 +591,12 @@ private:
   CUDA NI F domain_of(AVar x, const U& u) const {
     if(u.is_bot()) { return F::make_false(); }
     if(u.is_top()) { return F::make_true(); }
-    F var = F::make_avar(x);
+    F var = F::make_lvar(UNTYPED, env.name_of(x));
     if(u.lb().is_top()) {
-      return F::make_binary(var, LEQ, F::make_z(u.ub().load()), UNTYPED, get_allocator());
+      return F::make_binary(var, ZLEQ, F::make_z(u.ub().load()), UNTYPED, get_allocator());
     }
     else if(u.ub().is_top()) {
-      return F::make_binary(var, GEQ, F::make_z(u.lb().load()), UNTYPED, get_allocator());
+      return F::make_binary(var, ZGEQ, F::make_z(u.lb().load()), UNTYPED, get_allocator());
     }
     logic_set<F> dom(1, get_allocator());
     dom[0] = battery::make_tuple(F::make_z(u.lb().load()), F::make_z(u.ub().load()));
@@ -648,9 +642,7 @@ private:
       if(equivalence_classes[i] == i && !eliminated_variables.test(i)) {
         const auto& x = env[AVar{store_aty, i}];
         seq.push_back(F::make_exists(UNTYPED, x.name, x.sort));
-        auto domain_constraint = domain_of<F>(AVar{store_aty, i}, constants[i]);
-        map_avar_to_lvar(domain_constraint, env, true);
-        seq.push_back(domain_constraint);
+        seq.push_back(domain_of<F>(AVar{store_aty, i}, constants[i]));
       }
     }
   }
