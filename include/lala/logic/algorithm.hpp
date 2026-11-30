@@ -40,9 +40,9 @@ CUDA NI bool is_var_equality(const TFormula<Allocator, ExtendedSig>& f) {
 }
 
 template<class Allocator = battery::standard_allocator>
-CUDA NI TFormula<Allocator> make_v_op_z(SymID v, Sig sig, logic_int z, AType aty = UNTYPED, const Allocator& allocator = Allocator()) {
+CUDA NI TFormula<Allocator> make_v_op_z(SymID v, Sig sig, logic_int z, const Allocator& allocator = Allocator()) {
   using F = TFormula<Allocator>;
-  return F::make_binary(F::make_lvar(UNTYPED, std::move(v)), sig, F::make_z(z), aty, allocator);
+  return F::make_binary(F::make_lvar(std::move(v)), sig, F::make_z(z), allocator);
 }
 
 /** Instantiates the polymorphic comparison `op` (`EQ`, `NEQ`, `LEQ`, `GEQ`, `LT` or `GT`) at the sort of `f`, as given by `f.sort()`:
@@ -150,30 +150,24 @@ namespace impl {
   }
 
   template<class F>
-  CUDA NI int num_qf_vars(const F& f, bool type_filter, AType aty);
+  CUDA NI int num_qf_vars(const F& f);
 
   template<size_t n, class F>
-  CUDA NI int num_qf_vars_in_seq(const F& f, bool type_filter, AType aty) {
+  CUDA NI int num_qf_vars_in_seq(const F& f) {
     const auto& children = battery::get<1>(battery::get<n>(f.data()));
     int total = 0;
     for(int i = 0; i < children.size(); ++i) {
-      total += num_qf_vars(children[i], type_filter, aty);
+      total += num_qf_vars(children[i]);
     }
     return total;
   }
 
   template<class F>
-  CUDA NI int num_qf_vars(const F& f, bool type_filter, AType aty) {
+  CUDA NI int num_qf_vars(const F& f) {
     switch(f.index()) {
-      case F::E:
-        if(type_filter) {
-          return f.type() == aty ? 1 : 0;
-        }
-        else {
-          return 1;
-        }
-      case F::Seq: return num_qf_vars_in_seq<F::Seq>(f, type_filter, aty);
-      case F::ESeq: return num_qf_vars_in_seq<F::ESeq>(f, type_filter, aty);
+      case F::E: return 1;
+      case F::Seq: return num_qf_vars_in_seq<F::Seq>(f);
+      case F::ESeq: return num_qf_vars_in_seq<F::ESeq>(f);
       default: return 0;
     }
   }
@@ -233,13 +227,7 @@ CUDA NI int num_vars(const F& f)
 /** \return The number of existential quantifiers. */
 template<class F>
 CUDA size_t num_quantified_vars(const F& f) {
-  return impl::num_qf_vars(f, false, UNTYPED);
-}
-
-/** \return The number of variables occurring in an existential quantifier that have type `aty`. */
-template<class F>
-CUDA size_t num_quantified_vars(const F& f, AType aty) {
-  return impl::num_qf_vars(f, true, aty);
+  return impl::num_qf_vars(f);
 }
 
 /** \return `true` if `num_vars(f) == 1`, `false` otherwise. */
@@ -291,56 +279,6 @@ CUDA size_t num_tcn_constraints(const F& f)
 }
 
 template <class F>
-CUDA NI AType type_of_conjunction(const typename F::Sequence& seq) {
-  AType ty = UNTYPED;
-  for(int i = 0; i < seq.size(); ++i) {
-    if(seq[i].type() == UNTYPED) {
-      return UNTYPED;
-    }
-    else if(ty == UNTYPED) {
-      ty = seq[i].type();
-    }
-    else if(ty != seq[i].type()) {
-      return UNTYPED;
-    }
-  }
-  return ty;
-}
-
-/** Given a conjunctive formula `f` of the form \f$ c_1 \land ... \land c_n \f$, it returns a pair \f$ \langle c_i \land .. \land c_j, c_k \land ... \land c_l \rangle \f$ such that the first component contains all formulas with the type `ty`, and the second component, all other formulas. */
-template<class F>
-CUDA NI battery::tuple<F,F> extract_ty(const F& f, AType ty) {
-  assert(f.is(F::Seq));
-  const auto& seq = f.seq();
-  typename F::Sequence fty;
-  typename F::Sequence other;
-  for(int i = 0; i < seq.size(); ++i) {
-    // In case of nested conjunction.
-    if(seq[i].is(F::Seq) && seq[i].sig() == AND) {
-      auto r = extract_ty(seq[i], ty);
-      auto& fty_ = battery::get<0>(r).seq();
-      auto& other_ = battery::get<1>(r).seq();
-      for(int i = 0; i < fty_.size(); ++i) {
-        fty.push_back(std::move(fty_[i]));
-      }
-      for(int i = 0; i < other_.size(); ++i) {
-        other.push_back(std::move(other_[i]));
-      }
-    }
-    else if(seq[i].type() == ty) {
-      fty.push_back(seq[i]);
-    }
-    else {
-      other.push_back(seq[i]);
-    }
-  }
-  AType other_ty = type_of_conjunction<F>(other);
-  return battery::make_tuple(
-    F::make_nary(AND, std::move(fty), ty),
-    F::make_nary(AND, std::move(other), other_ty));
-}
-
-template <class F>
 CUDA NI std::optional<F> negate(const F& f);
 
 /** not(f1 \/ ... \/ fn) --> not(f1) /\ ... /\ not(fn)
@@ -358,7 +296,7 @@ CUDA NI std::optional<F> de_morgan_law(Sig sig_neg, const F& f) {
       return {};
     }
   }
-  return F::make_nary(sig_neg, neg_seq, f.type());
+  return F::make_nary(sig_neg, neg_seq);
 }
 
 /** Negation of a total order comparison over integers, real numbers or of a polymorphic comparison, e.g., `ZLEQ` is negated into `ZGT`. */
@@ -392,14 +330,14 @@ CUDA NI std::optional<F> negate_eq(const F& f) {
   if(f.seq(0).is(F::B)) {
     auto b = f.seq(0);
     b.b() = !b.b();
-    return F::make_binary(b, f.sig(), f.seq(1), f.type(), f.seq().get_allocator());
+    return F::make_binary(b, f.sig(), f.seq(1), f.seq().get_allocator());
   }
   else if(f.seq(1).is(F::B)) {
     auto b = f.seq(1);
     b.b() = !b.b();
-    return F::make_binary(f.seq(0), f.sig(), b, f.type(), f.seq().get_allocator());
+    return F::make_binary(f.seq(0), f.sig(), b, f.seq().get_allocator());
   }
-  return F::make_nary(negate_arithmetic_comparison(f.sig()), f.seq(), f.type());
+  return F::make_nary(negate_arithmetic_comparison(f.sig()), f.seq());
 }
 
 template <class F>
@@ -411,7 +349,7 @@ CUDA NI std::optional<F> negate(const F& f) {
     return F::make_true();
   }
   else if(f.is_variable()) {
-    return F::make_unary(NOT, f, f.type());
+    return F::make_unary(NOT, f);
   }
   else if(f.is(F::Seq)) {
     Sig neg_sig;
@@ -431,7 +369,7 @@ CUDA NI std::optional<F> negate(const F& f) {
       case SUPSET:
       case SUPSETEQ:
       case IN:
-        return F::make_unary(NOT, f, f.type());
+        return F::make_unary(NOT, f);
       case AND:
         return de_morgan_law(OR, f);
       case OR:
@@ -439,7 +377,7 @@ CUDA NI std::optional<F> negate(const F& f) {
       default:
         return {};
     }
-    return F::make_nary(neg_sig, f.seq(), f.type());
+    return F::make_nary(neg_sig, f.seq());
   }
   return {};
 }
@@ -539,7 +477,7 @@ namespace impl {
    * It only works on Boolean and integers constants (and integer symbols) for now.
    */
   template <class F>
-  CUDA F eval_seq(Sig sig, const typename F::Sequence& seq, AType atype) {
+  CUDA F eval_seq(Sig sig, const typename F::Sequence& seq) {
     switch(sig) {
       case AND: {
         typename F::Sequence residual;
@@ -558,7 +496,7 @@ namespace impl {
           return residual[0];
         }
         else {
-          return F::make_nary(AND, std::move(residual), atype);
+          return F::make_nary(AND, std::move(residual));
         }
       }
       case OR: {
@@ -578,7 +516,7 @@ namespace impl {
           return residual[0];
         }
         else {
-          return F::make_nary(OR, std::move(residual), atype);
+          return F::make_nary(OR, std::move(residual));
         }
       }
       case IMPLY: {
@@ -604,9 +542,9 @@ namespace impl {
         }
         else if(seq.size() == 2) {
           if(seq[0].is_true()) { return seq[1]; }
-          else if(seq[0].is_false()) { return F::make_unary(NOT, seq[1], atype); }
+          else if(seq[0].is_false()) { return F::make_unary(NOT, seq[1]); }
           else if(seq[1].is_true()) { return seq[0]; }
-          else if(seq[1].is_false()) { return F::make_unary(NOT, seq[0], atype); }
+          else if(seq[1].is_false()) { return F::make_unary(NOT, seq[0]); }
         }
         break;
       }
@@ -644,7 +582,7 @@ namespace impl {
            seq[0].seq(1).is_unary() && seq[0].seq(1).sig() == ZNEG && seq[0].seq(1).seq(0).is_variable() &&
            seq[0].seq(0).is_variable())
         {
-          return F::make_binary(seq[0].seq(0), ZEQ, seq[0].seq(1).seq(0), atype);
+          return F::make_binary(seq[0].seq(0), ZEQ, seq[0].seq(1).seq(0));
         }
         break;
       }
@@ -666,7 +604,7 @@ namespace impl {
            seq[0].seq(1).is_unary() && seq[0].seq(1).sig() == ZNEG && seq[0].seq(1).seq(0).is_variable() &&
            seq[0].seq(0).is_variable())
         {
-          return F::make_binary(seq[0].seq(0), ZNEQ, seq[0].seq(1).seq(0), atype);
+          return F::make_binary(seq[0].seq(0), ZNEQ, seq[0].seq(1).seq(0));
         }
         // Detect `x + k != k2` where `k` and `k2` are constants. It should be generalized.
         if(seq.size() == 2 && seq[0].is_binary() &&
@@ -674,15 +612,15 @@ namespace impl {
            seq[0].sig() == ZADD &&
            is_bz(seq[0].seq(1)))
         {
-          return F::make_binary(seq[0].seq(0), ZNEQ, F::make_z(seq[1].to_z() - seq[0].seq(1).to_z()), atype);
+          return F::make_binary(seq[0].seq(0), ZNEQ, F::make_z(seq[1].to_z() - seq[0].seq(1).to_z()));
         }
         // k != -x --> -k != x
         if(seq.size() == 2 && is_bz(seq[0]) && seq[1].is_unary() && seq[1].sig() == ZNEG && seq[1].seq(0).is_variable()) {
-          return F::make_binary(F::make_z(-seq[0].to_z()), ZNEQ, seq[1].seq(0), atype);
+          return F::make_binary(F::make_z(-seq[0].to_z()), ZNEQ, seq[1].seq(0));
         }
         // -x != k --> x != -k
         if(seq.size() == 2 && is_bz(seq[1]) && seq[0].is_unary() && seq[0].sig() == ZNEG && seq[0].seq(0).is_variable()) {
-          return F::make_binary(seq[0].seq(0), ZNEQ, F::make_z(-seq[1].to_z()), atype);
+          return F::make_binary(seq[0].seq(0), ZNEQ, F::make_z(-seq[1].to_z()));
         }
         break;
       }
@@ -759,7 +697,7 @@ namespace impl {
             return residual[0];
           }
           else {
-            return F::make_nary(ZADD, std::move(residual), atype);
+            return F::make_nary(ZADD, std::move(residual));
           }
         }
       }
@@ -782,7 +720,7 @@ namespace impl {
             return F::make_z(0);
           }
           else if(prod == -1 && residual.size() > 0) {
-            residual[0] = F::make_unary(ZNEG, std::move(residual[0]), atype);
+            residual[0] = F::make_unary(ZNEG, std::move(residual[0]));
           }
           else if(prod != 1) {
             residual.push_back(F::make_z(prod));
@@ -791,7 +729,7 @@ namespace impl {
             return residual[0];
           }
           else {
-            return F::make_nary(ZMUL, std::move(residual), atype);
+            return F::make_nary(ZMUL, std::move(residual));
           }
         }
       }
@@ -803,7 +741,7 @@ namespace impl {
           return seq[0];
         }
         else if(seq.size() == 2 && is_bz(seq[0]) && seq[0].to_z() == 0) {
-          return F::make_unary(ZNEG, seq[1], atype);
+          return F::make_unary(ZNEG, seq[1]);
         }
         break;
       }
@@ -892,7 +830,7 @@ namespace impl {
         break;
       }
     }
-    return F::make_nary(sig, seq, atype);
+    return F::make_nary(sig, seq);
   }
 }
 
@@ -911,7 +849,7 @@ CUDA NI F eval(const F& f) {
       for(int i = 0; i < seq.size(); ++i) {
         evaluated_seq.push_back(eval(seq[i]));
       }
-      return impl::eval_seq<F>(f.sig(), evaluated_seq, f.type());
+      return impl::eval_seq<F>(f.sig(), evaluated_seq);
     }
     case F::ESeq: {
       auto eseq = f.eseq();
@@ -919,7 +857,7 @@ CUDA NI F eval(const F& f) {
       for(int i = 0; i < eseq.size(); ++i) {
         evaluated_eseq.push_back(eval(eseq[i]));
       }
-      return F::make_nary(f.esig(), std::move(evaluated_eseq), f.type());
+      return F::make_nary(f.esig(), std::move(evaluated_eseq));
     }
     default: assert(false); return f;
   }
@@ -958,7 +896,7 @@ CUDA NI F normalize(const F& f, battery::vector<F, Alloc>& extra) {
       if(f.sig() == NOT) {
         assert(f.seq().size() == 1);
         if(f.seq(0).is_variable()) {
-          return F::make_binary(f.seq(0), ZEQ, F::make_z(0), f.type());
+          return F::make_binary(f.seq(0), ZEQ, F::make_z(0));
         }
         F fi = normalize(f.seq(0));
         auto not_f = negate(fi);
@@ -966,29 +904,29 @@ CUDA NI F normalize(const F& f, battery::vector<F, Alloc>& extra) {
           return normalize(*not_f);
         }
         else {
-          return F::make_unary(NOT, std::move(fi), f.type());
+          return F::make_unary(NOT, std::move(fi));
         }
       }
       if(f.is_binary() && is_comparison(f) && f.seq(0).is_constant()) {
         return F::make_binary(
           normalize(f.seq(1)), converse_comparison(f.sig()), f.seq(0),
-          f.type(), f.seq().get_allocator());
+          f.seq().get_allocator());
       }
       else if(f.is_binary() && is_comparison(f) && !f.seq(0).is_variable() && f.seq(1).is_variable()) {
         return F::make_binary(
           f.seq(1), converse_comparison(f.sig()), normalize(f.seq(0)),
-          f.type(), f.seq().get_allocator());
+          f.seq().get_allocator());
       }
       /** x in {v} --> x = v */
       else if(f.is_binary() && f.sig() == IN && f.seq(1).is(F::S) && f.seq(1).s().size() == 1 && battery::get<0>(f.seq(1).s()[0]) == battery::get<1>(f.seq(1).s()[0])) {
-        return F::make_binary(f.seq(0), instantiate_op(EQ, battery::get<0>(f.seq(1).s()[0])), battery::get<0>(f.seq(1).s()[0]), f.type());
+        return F::make_binary(f.seq(0), instantiate_op(EQ, battery::get<0>(f.seq(1).s()[0])), battery::get<0>(f.seq(1).s()[0]));
       }
       else {
         typename F::Sequence normalized_seq(f.seq().get_allocator());
         for(int i = 0; i < f.seq().size(); ++i) {
           normalized_seq.push_back(f.sig() == AND ? normalize(f.seq(i), extra) : normalize(f.seq(i)));
         }
-        return F::make_nary(f.sig(), std::move(normalized_seq), f.type(), true);
+        return F::make_nary(f.sig(), std::move(normalized_seq), true);
       }
     }
     default: assert(false); return f;
@@ -1007,7 +945,7 @@ template <class F>
 CUDA F itv_to_formula(const F& f, const battery::tuple<F, F>& itv, const typename F::allocator_type& alloc = typename F::allocator_type()) {
   const auto& [l, u] = itv;
   if(l == u) {
-    return F::make_binary(f, instantiate_op(EQ, l), l, f.type(), alloc);
+    return F::make_binary(f, instantiate_op(EQ, l), l, alloc);
   }
   else {
     // An interval of sets is an interval of the inclusion order.
@@ -1015,10 +953,9 @@ CUDA F itv_to_formula(const F& f, const battery::tuple<F, F>& itv, const typenam
     Sig leq_sig = l.is(F::S) ? SUBSETEQ : instantiate_op(LEQ, l);
     return
       F::make_binary(
-        F::make_binary(f, geq_sig, l, f.type(), alloc),
+        F::make_binary(f, geq_sig, l, alloc),
         AND,
-        F::make_binary(f, leq_sig, u, f.type(), alloc),
-        f.type(),
+        F::make_binary(f, leq_sig, u, alloc),
         alloc);
   }
 }
@@ -1038,7 +975,7 @@ CUDA F decompose_in_constraint(const F& f, const typename F::allocator_type& all
       for(size_t i = 0; i < set.size(); ++i) {
         disjunction.push_back(impl::itv_to_formula(f.seq(0), set[i], alloc));
       }
-      return F::make_nary(OR, std::move(disjunction), f.type());
+      return F::make_nary(OR, std::move(disjunction));
     }
   }
   return f;
@@ -1051,10 +988,10 @@ CUDA F decompose_arith_neq_constraint(const F& f, const typename F::allocator_ty
     Sig lt = f.sig() == ZNEQ ? ZLT : (f.sig() == RNEQ ? RLT : LT);
     Sig gt = f.sig() == ZNEQ ? ZGT : (f.sig() == RNEQ ? RGT : GT);
     return F::make_binary(
-      F::make_binary(f.seq(0), lt, f.seq(1), f.type(), alloc),
+      F::make_binary(f.seq(0), lt, f.seq(1), alloc),
       OR,
-      F::make_binary(f.seq(0), gt, f.seq(1), f.type(), alloc),
-      f.type(), alloc);
+      F::make_binary(f.seq(0), gt, f.seq(1), alloc),
+      alloc);
   }
   return f;
 }

@@ -35,24 +35,46 @@ TEST(AST, NumVars) {
   EXPECT_EQ(num_vars(f3), 2);
 }
 
-TEST(AST, ExtractTy) {
+TEST(AST, MakeNaryFlattensNestedSameSig) {
   using F = TFormula<standard_allocator>;
-  auto var_x = SymID("x");
-  auto var_y = SymID("y");
-  auto f1 = F::make_binary(F::make_lvar(0, var_x), ZLEQ, F::make_z(10), 0);
-  auto f2 = F::make_binary(F::make_lvar(0, var_x), ZLEQ, F::make_lvar(0, var_y), 1);
-  auto f3 = F::make_binary(F::make_lvar(0, var_x), ZGEQ, F::make_z(0), 0);
-  auto f4 = F::make_binary(F::make_lvar(0, var_x), ZGEQ, F::make_lvar(0, var_y), 1);
-  auto f = F::make_binary(f1, AND,
-    F::make_binary(f2, AND,
-      F::make_binary(f3, AND, f4, 1), 1), 1);
-  auto fg = extract_ty(f, 1);
-  auto fty1 = battery::get<0>(fg);
-  auto fty0 = battery::get<1>(fg);
-  EXPECT_EQ(fty1.seq().size(), 2);
-  EXPECT_EQ(fty0.seq().size(), 2);
-  EXPECT_EQ(fty0.seq(0), f1);
-  EXPECT_EQ(fty0.seq(1), f3);
-  EXPECT_EQ(fty1.seq(0), f2);
-  EXPECT_EQ(fty1.seq(1), f4);
+  auto x = F::make_lvar(SymID("x"));
+  auto y = F::make_lvar(SymID("y"));
+  auto f1 = F::make_binary(x, ZLEQ, F::make_z(10));
+  auto f2 = F::make_binary(x, ZLEQ, y);
+  auto f3 = F::make_binary(x, ZGEQ, F::make_z(0));
+  // Nested conjunctions of an associative symbol are merged.
+  auto f = F::make_binary(f1, AND, F::make_binary(f2, AND, f3));
+  ASSERT_TRUE(f.is(F::Seq));
+  EXPECT_EQ(f.sig(), AND);
+  ASSERT_EQ(f.seq().size(), 3);
+  EXPECT_EQ(f.seq(0), f1);
+  EXPECT_EQ(f.seq(1), f2);
+  EXPECT_EQ(f.seq(2), f3);
+  // Unless flattening is disabled.
+  auto g = F::make_binary(f1, AND, F::make_binary(f2, AND, f3), standard_allocator{}, false);
+  ASSERT_EQ(g.seq().size(), 2);
+  EXPECT_EQ(g.seq(1).sig(), AND);
+  // A different symbol is not merged.
+  auto h = F::make_binary(f1, AND, F::make_binary(f2, OR, f3));
+  ASSERT_EQ(h.seq().size(), 2);
+  EXPECT_EQ(h.seq(1).sig(), OR);
+  // A non-associative symbol is never merged.
+  auto k = F::make_binary(F::make_binary(x, ZSUB, y), ZSUB, y);
+  ASSERT_EQ(k.seq().size(), 2);
+  EXPECT_TRUE(k.seq(0).is(F::Seq));
+}
+
+TEST(AST, EqualityIsStructural) {
+  using F = TFormula<standard_allocator>;
+  auto x = F::make_lvar(SymID("x"));
+  auto y = F::make_lvar(SymID("y"));
+  auto f = F::make_binary(x, ZLEQ, F::make_z(10));
+  EXPECT_EQ(f, F::make_binary(F::make_lvar(SymID("x")), ZLEQ, F::make_z(10)));
+  EXPECT_NE(f, F::make_binary(y, ZLEQ, F::make_z(10)));
+  EXPECT_NE(f, F::make_binary(x, ZLT, F::make_z(10)));
+  EXPECT_NE(f, F::make_binary(x, ZLEQ, F::make_z(11)));
+  EXPECT_EQ(F::make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Int)),
+            F::make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Int)));
+  EXPECT_NE(F::make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Int)),
+            F::make_exists(SymID("x"), Sort<standard_allocator>(Sort<standard_allocator>::Bool)));
 }

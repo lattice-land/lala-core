@@ -421,9 +421,8 @@ namespace battery {
 
 namespace lala {
 
-/** `TFormula` represents the AST of a typed first-order logical formula.
-In our context, the type of a formula is an integer representing the UID of an abstract domain in which the formula should to be interpreted.
-It defaults to the value `UNTYPED` if the formula is not (yet) typed.
+/** `TFormula` represents the AST of a first-order logical formula.
+The abstract domain in which a formula is interpreted is not part of the formula: it is chosen by the interpretation functions.
 By default, the types of integer and real number are supported.
 The supported symbols can be extended with the template parameter `ExtendedSig`.
 This extended signature can also be used for representing exactly constant such as real numbers using a string.
@@ -479,24 +478,22 @@ public:
   static constexpr size_t ESeq = Seq + 1;
 
 private:
-  AType type_;
   Formula formula;
 
 public:
   /** By default, we initialize the formula to `true`. */
-  CUDA TFormula(): type_(UNTYPED), formula(Formula::template create<B>(true)) {}
-  CUDA TFormula(Formula&& formula): type_(UNTYPED), formula(std::move(formula)) {}
-  CUDA TFormula(AType uid, Formula&& formula): type_(uid), formula(std::move(formula)) {}
+  CUDA TFormula(): formula(Formula::template create<B>(true)) {}
+  CUDA TFormula(Formula&& formula): formula(std::move(formula)) {}
 
-  CUDA TFormula(const this_type& other): type_(other.type_), formula(other.formula) {}
-  CUDA TFormula(this_type&& other): type_(other.type_), formula(std::move(other.formula)) {}
+  CUDA TFormula(const this_type& other): formula(other.formula) {}
+  CUDA TFormula(this_type&& other): formula(std::move(other.formula)) {}
 
   template <class Alloc2, class ExtendedSig2>
   friend class TFormula;
 
   template <class Alloc2, class ExtendedSig2>
   CUDA NI TFormula(const TFormula<Alloc2, ExtendedSig2>& other, const Allocator& allocator = Allocator())
-    : type_(other.type_), formula(Formula::template create<B>(true))
+    : formula(Formula::template create<B>(true))
   {
     switch(other.formula.index()) {
       case B: formula = Formula::template create<B>(other.b()); break;
@@ -527,7 +524,6 @@ public:
   }
 
   CUDA void swap(this_type& other) {
-    ::battery::swap(type_, other.type_);
     ::battery::swap(formula, other.formula);
   }
 
@@ -543,14 +539,6 @@ public:
 
   CUDA Formula& data() { return formula; }
   CUDA const Formula& data() const { return formula; }
-  CUDA AType type() const { return type_; }
-  CUDA void type_as(AType ty) {
-    type_ = ty;
-  }
-
-  CUDA constexpr bool is_untyped() const {
-    return type() == UNTYPED;
-  }
 
   /** \return The sort of the formula when it can be determined without an environment:
    *   - Constants.
@@ -600,43 +588,43 @@ public:
   CUDA static this_type make_true() { return TFormula(); }
   CUDA static this_type make_false() { return TFormula(Formula::template create<B>(false)); }
 
-  CUDA static this_type make_bool(logic_bool b, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<B>(b));
+  CUDA static this_type make_bool(logic_bool b) {
+    return this_type(Formula::template create<B>(b));
   }
 
-  CUDA static this_type make_z(logic_int i, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<Z>(i));
+  CUDA static this_type make_z(logic_int i) {
+    return this_type(Formula::template create<Z>(i));
   }
 
   /** Create a term representing a real number which is approximated by interval [lb..ub].
       By default the real number is supposedly over-approximated. */
-  CUDA static this_type make_real(double lb, double ub, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<R>(battery::make_tuple(lb, ub)));
+  CUDA static this_type make_real(double lb, double ub) {
+    return this_type(Formula::template create<R>(battery::make_tuple(lb, ub)));
   }
 
-  CUDA static this_type make_real(logic_real r, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<R>(r));
+  CUDA static this_type make_real(logic_real r) {
+    return this_type(Formula::template create<R>(r));
   }
 
-  CUDA static this_type make_set(LogicSet set, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<S>(std::move(set)));
+  CUDA static this_type make_set(LogicSet set) {
+    return this_type(Formula::template create<S>(std::move(set)));
   }
 
-  CUDA static this_type make_lvar(AType ty, SymID lvar) {
-    return this_type(ty, Formula::template create<LV>(std::move(lvar)));
+  CUDA static this_type make_lvar(SymID lvar) {
+    return this_type(Formula::template create<LV>(std::move(lvar)));
   }
 
-  CUDA static this_type make_exists(AType ty, SymID lvar, Sort<Allocator> ctype) {
-    return this_type(ty, Formula::template create<E>(battery::make_tuple(std::move(lvar), std::move(ctype))));
+  CUDA static this_type make_exists(SymID lvar, Sort<Allocator> ctype) {
+    return this_type(Formula::template create<E>(battery::make_tuple(std::move(lvar), std::move(ctype))));
   }
 
   /** If `flatten` is `true` it will try to merge the children together to avoid nested formula. */
-  CUDA NI static this_type make_nary(Sig sig, Sequence children, AType atype = UNTYPED, bool flatten=true)
+  CUDA NI static this_type make_nary(Sig sig, Sequence children, bool flatten=true)
   {
     if(is_associative(sig) && flatten) {
       Sequence seq{children.get_allocator()};
       for(size_t i = 0; i < children.size(); ++i) {
-        if(children[i].is(Seq) && children[i].sig() == sig && children[i].type() == atype) {
+        if(children[i].is(Seq) && children[i].sig() == sig) {
           for(size_t j = 0; j < children[i].seq().size(); ++j) {
             seq.push_back(std::move(children[i].seq(j)));
           }
@@ -645,14 +633,13 @@ public:
           seq.push_back(std::move(children[i]));
         }
       }
-      return this_type(atype, Formula::template create<Seq>(battery::make_tuple(sig, std::move(seq))));
+      return this_type(Formula::template create<Seq>(battery::make_tuple(sig, std::move(seq))));
     }
     else {
-      return this_type(atype, Formula::template create<Seq>(battery::make_tuple(sig, std::move(children))));
+      return this_type(Formula::template create<Seq>(battery::make_tuple(sig, std::move(children))));
     }
     /** The following code leads to bugs (accap_a4 segfaults, wordpress7_500 gives wrong answers).
-     * I don't know why, but it seems that the simplification is not always correct, perhaps in reified context?
-     * Or perhaps it is a question of atype? */
+     * I don't know why, but it seems that the simplification is not always correct, perhaps in reified context? */
     // if(seq.size() == 0) {
     //   if(sig == AND) return make_true();
     //   if(sig == OR) return make_false();
@@ -662,16 +649,16 @@ public:
     // }
   }
 
-  CUDA static this_type make_unary(Sig sig, TFormula child, AType atype = UNTYPED, const Allocator& allocator = Allocator()) {
-    return make_nary(sig, Sequence({std::move(child)}, allocator), atype);
+  CUDA static this_type make_unary(Sig sig, TFormula child, const Allocator& allocator = Allocator()) {
+    return make_nary(sig, Sequence({std::move(child)}, allocator));
   }
 
-  CUDA static this_type make_binary(TFormula lhs, Sig sig, TFormula rhs, AType atype = UNTYPED, const Allocator& allocator = Allocator(), bool flatten=true) {
-    return make_nary(sig, Sequence({std::move(lhs), std::move(rhs)}, allocator), atype, flatten);
+  CUDA static this_type make_binary(TFormula lhs, Sig sig, TFormula rhs, const Allocator& allocator = Allocator(), bool flatten=true) {
+    return make_nary(sig, Sequence({std::move(lhs), std::move(rhs)}, allocator), flatten);
   }
 
-  CUDA static this_type make_nary(ExtendedSig esig, Sequence children, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<ESeq>(battery::make_tuple(std::move(esig), std::move(children))));
+  CUDA static this_type make_nary(ExtendedSig esig, Sequence children) {
+    return this_type(Formula::template create<ESeq>(battery::make_tuple(std::move(esig), std::move(children))));
   }
 
   CUDA size_t index() const {
@@ -828,12 +815,6 @@ public:
     return std::move(f);
   }
 
-  CUDA NI this_type map_atype(AType aty) const {
-    this_type f = *this;
-    f.type_as(aty);
-    return std::move(f);
-  }
-
 private:
   template <class Fun>
   CUDA NI void inplace_map_(Fun fun, const this_type& parent) {
@@ -902,7 +883,7 @@ public:
 
 private:
   template<size_t n>
-  CUDA NI void print_sequence(bool print_atype, bool top_level = false) const {
+  CUDA NI void print_sequence(bool top_level = false) const {
     const auto& op = battery::get<0>(battery::get<n>(formula));
     const auto& children = battery::get<1>(battery::get<n>(formula));
     if(children.size() == 0) {
@@ -912,7 +893,7 @@ private:
     if constexpr(n == Seq) {
       if(children.size() == 1) {
         printf("%s(", string_of_sig(op));
-        children[0].print_impl(print_atype);
+        children[0].print_impl();
         printf(")");
         return;
       }
@@ -926,7 +907,7 @@ private:
     }
     printf("(");
     for(int i = 0; i < children.size(); ++i) {
-      children[i].print_impl(print_atype);
+      children[i].print_impl();
       if(i < children.size() - 1) {
         if(!isprefix) {
           printf(" ");
@@ -947,7 +928,7 @@ private:
     printf(")");
   }
 
-  CUDA NI void print_impl(bool print_atype = true, bool top_level = false) const {
+  CUDA NI void print_impl(bool top_level = false) const {
     if(top_level) {
       printf("%% ");
     }
@@ -975,13 +956,13 @@ private:
           const auto& lb = battery::get<0>(s()[i]);
           const auto& ub = battery::get<1>(s()[i]);
           if(lb == ub) {
-            lb.print_impl(print_atype);
+            lb.print_impl();
           }
           else {
             printf("[");
-            lb.print_impl(print_atype);
+            lb.print_impl();
             printf("..");
-            ub.print_impl(print_atype);
+            ub.print_impl();
             printf("]");
           }
           if(i < s().size() - 1) {
@@ -994,33 +975,28 @@ private:
         lv().print();
         break;
       case E: {
-        if(print_atype) { printf("("); }
         const auto& e = exists();
         printf("var ");
         battery::get<0>(e).print();
         printf(":");
         battery::get<1>(e).print();
-        if(print_atype) { printf(")"); }
         break;
       }
-      case Seq: print_sequence<Seq>(print_atype, top_level); break;
-      case ESeq: print_sequence<ESeq>(print_atype, top_level); break;
+      case Seq: print_sequence<Seq>(top_level); break;
+      case ESeq: print_sequence<ESeq>(top_level); break;
       default: printf("%% print: formula not handled.\n"); assert(false); break;
-    }
-    if(print_atype) {
-      printf(":%d", type_);
     }
   }
 
 public:
-  CUDA void print(bool print_atype = false) const {
-    print_impl(print_atype, true);
+  CUDA void print() const {
+    print_impl(true);
   }
 };
 
 template<typename Allocator, typename ExtendedSig>
 CUDA bool operator==(const TFormula<Allocator, ExtendedSig>& lhs, const TFormula<Allocator, ExtendedSig>& rhs) {
-  return lhs.type() == rhs.type() && lhs.data() == rhs.data();
+  return lhs.data() == rhs.data();
 }
 
 template<typename Allocator, typename ExtendedSig>

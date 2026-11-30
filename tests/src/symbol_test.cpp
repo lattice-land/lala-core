@@ -57,10 +57,10 @@ TEST(SymID, NamesAreStable) {
 
 TEST(SymID, FormulasAndEnvironments) {
   // Formulas built separately share the symbols of their variables.
-  auto f1 = F::make_binary(F::make_lvar(UNTYPED, SymID("symbol_test_v")), ZLEQ, F::make_z(1));
-  auto f2 = F::make_binary(F::make_lvar(UNTYPED, SymID(std::string("symbol_test_v"))), ZLEQ, F::make_z(1));
+  auto f1 = F::make_binary(F::make_lvar(SymID("symbol_test_v")), ZLEQ, F::make_z(1));
+  auto f2 = F::make_binary(F::make_lvar(SymID(std::string("symbol_test_v"))), ZLEQ, F::make_z(1));
   EXPECT_EQ(f1, f2);
-  EXPECT_NE(f1, F::make_binary(F::make_lvar(UNTYPED, SymID("symbol_test_w")), ZLEQ, F::make_z(1)));
+  EXPECT_NE(f1, F::make_binary(F::make_lvar(SymID("symbol_test_w")), ZLEQ, F::make_z(1)));
 
   VarEnv<standard_allocator> env;
   AVar v = env.extends_vars(0, SymID("symbol_test_v"), S(S::Int));

@@ -92,13 +92,13 @@ private:
   F introduce_var(const std::string& name, auto sort, bool constant) {
     SymID var_name(name);
     assert(!env.contains(var_name));
-    existentials.push_back(F::make_exists(UNTYPED, var_name, sort));
+    existentials.push_back(F::make_exists(var_name, sort));
     assert(!name2exists.contains(var_name));
     name2exists[var_name] = existentials.size() - 1;
     if(constant) { introduced_constants++; }
     else if(sort.is_int()) { introduced_int_vars++; }
     else if(sort.is_bool()) { introduced_bool_vars++; }
-    return F::make_lvar(UNTYPED, var_name);
+    return F::make_lvar(var_name);
   }
 
   F introduce_int_var() {
@@ -119,7 +119,7 @@ public:
     // if the constant is already a logical variable, we return it.
     SymID var_name(name);
     if (name2exists.contains(var_name) || env.contains(var_name)) {
-      return F::make_lvar(UNTYPED, var_name);
+      return F::make_lvar(var_name);
     }
     auto var = introduce_var(name, f.sort().value(), true);
     conjunction.push_back(F::make_binary(var, ZEQ, f));
@@ -452,7 +452,7 @@ public:
     if(ternarized_formula.size() == 1) {
       return std::move(ternarized_formula[0]);
     }
-    return F::make_nary(AND, std::move(ternarized_formula), UNTYPED, false);
+    return F::make_nary(AND, std::move(ternarized_formula), false);
   }
 };
 

@@ -309,9 +309,9 @@ public:
             /** x = y + y -> x = y * 2 */
             else if(y == z) {
               tnf[i].seq(1) = F::make_binary(
-                F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, y})),
+                F::make_lvar(env.name_of(AVar{store_aty, y})),
                 ZMUL,
-                F::make_lvar(UNTYPED, SymID("__CONSTANT_2")));
+                F::make_lvar(SymID("__CONSTANT_2")));
             }
             break;
           }
@@ -404,11 +404,11 @@ public:
               if(sig == ZMAX) {
                 std::swap(x2, y2);
               }
-              tnf[i].seq(0) = F::make_lvar(UNTYPED, SymID("__CONSTANT_1"));
+              tnf[i].seq(0) = F::make_lvar(SymID("__CONSTANT_1"));
               tnf[i].seq(1) = F::make_binary(
-                F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, x2})),
+                F::make_lvar(env.name_of(AVar{store_aty, x2})),
                 ZLEQ,
-                F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, y2})));
+                F::make_lvar(env.name_of(AVar{store_aty, y2})));
             }
             break;
           }
@@ -575,16 +575,16 @@ private:
   CUDA NI F domain_of(AVar x, const U& u) const {
     if(u.is_bot()) { return F::make_false(); }
     if(u.is_top()) { return F::make_true(); }
-    F var = F::make_lvar(UNTYPED, env.name_of(x));
+    F var = F::make_lvar(env.name_of(x));
     if(u.lb().is_top()) {
-      return F::make_binary(var, ZLEQ, F::make_z(u.ub().load()), UNTYPED, get_allocator());
+      return F::make_binary(var, ZLEQ, F::make_z(u.ub().load()), get_allocator());
     }
     else if(u.ub().is_top()) {
-      return F::make_binary(var, ZGEQ, F::make_z(u.lb().load()), UNTYPED, get_allocator());
+      return F::make_binary(var, ZGEQ, F::make_z(u.lb().load()), get_allocator());
     }
     logic_set<F> dom(1, get_allocator());
     dom[0] = battery::make_tuple(F::make_z(u.lb().load()), F::make_z(u.ub().load()));
-    return F::make_binary(var, IN, F::make_set(std::move(dom)), UNTYPED, get_allocator());
+    return F::make_binary(var, IN, F::make_set(std::move(dom)), get_allocator());
   }
 
   template <class F>
@@ -595,7 +595,7 @@ private:
       int root = equivalence_classes[x.vid()];
       if(x.vid() != root) {
         x = AVar{store_aty, root};
-        f = F::make_lvar(store_aty, env.name_of(x));
+        f = F::make_lvar(env.name_of(x));
       }
       /** If the variable is eliminated, but still appear in a constraint at this stage, it means it's an "extra" constraint not in TNF, and therefore substitute the variable by its constant. */
       if(eliminated_variables.test(x.vid())) {
@@ -625,7 +625,7 @@ private:
     for(int i = 0; i < equivalence_classes.size(); ++i) {
       if(equivalence_classes[i] == i && !eliminated_variables.test(i)) {
         const auto& x = env[AVar{store_aty, i}];
-        seq.push_back(F::make_exists(UNTYPED, x.name, x.sort));
+        seq.push_back(F::make_exists(x.name, x.sort));
         seq.push_back(domain_of<F>(AVar{store_aty, i}, constants[i]));
       }
     }
