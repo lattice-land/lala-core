@@ -6,9 +6,11 @@
 
 namespace lala {
 
+/** The constants of the ternary form are named variables `__CONSTANT_<k>` (`__CONSTANT_m<k>` for `-k`).
+ * The temporary variables are anonymous (see `SymID::fresh`). */
 template <class F>
 bool is_constant_var(const F& x) {
-  if(x.is(F::LV)) {
+  if(x.is(F::LV) && x.lv().is_named()) {
     return x.lv().str().starts_with("__CONSTANT_");
   }
   return false;
@@ -55,60 +57,48 @@ public:
     return sig == ZMAX || sig == ZMIN || sig == ZEQ || sig == ZLEQ || (!is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig) && !is_conversion(sig));
   }
 
-private:
-  void introduce_existing_var(const std::string& varname) {
-    if(varname.starts_with("__VAR_Z_")) {
-      introduced_int_vars = std::max((unsigned int)std::stoul(varname.substr(8))+1, introduced_int_vars);
-    }
-    else if(varname.starts_with("__VAR_B_")) {
-      introduced_bool_vars = std::max((unsigned int)std::stoul(varname.substr(8))+1, introduced_bool_vars);
-    }
-  }
-
 public:
   /** The environment is helpful to recover the sort of the free variables. */
-  Ternarizer(const Env& env):
-    introduced_int_vars(0),
-    introduced_bool_vars(0),
-    introduced_constants(0),
-    env(env)
-  {
-    /** We skip all the temporary variables already created in the environment. */
-    for(int i = 0; i < env.num_vars(); ++i) {
-      introduce_existing_var(env[i].name.str());
-    }
-  }
+  Ternarizer(const Env& env): env(env) {}
 
 private:
   const Env& env;
   battery::vector<F, allocator_type> conjunction;
   battery::vector<F, allocator_type> existentials;
-  /** The position in `existentials` of each variable. */
-  std::unordered_map<SymID, int> name2exists;
-  unsigned int introduced_int_vars;
-  unsigned int introduced_bool_vars;
-  unsigned int introduced_constants;
+  /** `exists_pos[s]` is the position in `existentials` of the variable whose symbol has the identifier `s`, or -1.
+   * Symbols are dense (see `SymbolTable`), so this costs 4 bytes per symbol instead of a hash map entry. */
+  std::vector<int> exists_pos;
 
-  F introduce_var(const std::string& name, auto sort, bool constant) {
-    SymID var_name(name);
+  void set_exists_pos(SymID x, int pos) {
+    assert(x.is_valid());
+    if(exists_pos.size() <= static_cast<size_t>(x.id())) {
+      exists_pos.resize(std::max(static_cast<size_t>(x.id()) + 1, SymbolTable::instance().size()), -1);
+    }
+    exists_pos[x.id()] = pos;
+  }
+
+  std::optional<int> exists_pos_of(SymID x) const {
+    if(x.is_valid() && static_cast<size_t>(x.id()) < exists_pos.size() && exists_pos[x.id()] != -1) {
+      return exists_pos[x.id()];
+    }
+    return {};
+  }
+
+  F introduce_var(SymID var_name, auto sort) {
     assert(!env.contains(var_name));
+    assert(!exists_pos_of(var_name).has_value());
     existentials.push_back(F::make_exists(var_name, sort));
-    assert(!name2exists.contains(var_name));
-    name2exists[var_name] = existentials.size() - 1;
-    if(constant) { introduced_constants++; }
-    else if(sort.is_int()) { introduced_int_vars++; }
-    else if(sort.is_bool()) { introduced_bool_vars++; }
+    set_exists_pos(var_name, existentials.size() - 1);
     return F::make_lvar(var_name);
   }
 
+  /** Temporary variables are anonymous: they take no space in the `SymbolTable`. */
   F introduce_int_var() {
-    std::string name = "__VAR_Z_" + std::to_string(introduced_int_vars);
-    return introduce_var(name, Sort<allocator_type>(Sort<allocator_type>::Int), false);
+    return introduce_var(SymID::fresh(), Sort<allocator_type>(Sort<allocator_type>::Int));
   }
 
   F introduce_bool_var() {
-    std::string name = "__VAR_B_" + std::to_string(introduced_bool_vars);
-    return introduce_var(name, Sort<allocator_type>(Sort<allocator_type>::Bool), false);
+    return introduce_var(SymID::fresh(), Sort<allocator_type>(Sort<allocator_type>::Bool));
   }
 
 public:
@@ -118,10 +108,10 @@ public:
     std::string name = "__CONSTANT_" + (index < 0 ? std::string("m") : std::string("")) + std::to_string(abs(index));
     // if the constant is already a logical variable, we return it.
     SymID var_name(name);
-    if (name2exists.contains(var_name) || env.contains(var_name)) {
+    if (exists_pos_of(var_name).has_value() || env.contains(var_name)) {
       return F::make_lvar(var_name);
     }
-    auto var = introduce_var(name, f.sort().value(), true);
+    auto var = introduce_var(var_name, f.sort().value());
     conjunction.push_back(F::make_binary(var, ZEQ, f));
     return var;
   }
@@ -217,9 +207,9 @@ private:
 
   bool is_boolean(const F& f) {
     assert(f.is(F::LV));
-    auto it = name2exists.find(f.lv());
-    if(it != name2exists.end()) {
-      return battery::get<1>(existentials[it->second].exists()).is_bool();
+    auto pos = exists_pos_of(f.lv());
+    if(pos.has_value()) {
+      return battery::get<1>(existentials[*pos].exists()).is_bool();
     }
     else {
       auto var_opt = env.variable_of(f.lv());
@@ -426,14 +416,7 @@ public:
     }
     else if(f.is(F::E)) {
       existentials.push_back(f);
-      SymID var_name = battery::get<0>(f.exists());
-      name2exists[var_name] = existentials.size() - 1;
-      /** If ternarize has been called before, some temporary variables __VAR_Z_* and __VAR_B_* might already have been created.
-       * In that case, we need to update the counters to avoid conflicts.
-       * This is not perfect, because it requires existential quantifier to be in the beginning of the formula (before we introduce any variable).
-       * For more robustness, we should rename the variables in the formula, if introduced_int_vars >= X in __VAR_Z_X.
-       */
-      introduce_existing_var(var_name.str());
+      set_exists_pos(battery::get<0>(f.exists()), existentials.size() - 1);
     }
     else if(!f.is(F::ESeq) && !is_extended_ternary_form(f)) {
       ternarize(f, true);

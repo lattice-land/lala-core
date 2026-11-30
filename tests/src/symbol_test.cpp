@@ -82,3 +82,50 @@ TEST(SymID, FormulasAndEnvironments) {
   ASSERT_TRUE(env2.variable_of(SymID("symbol_test_v")).has_value());
   EXPECT_EQ(env2.variable_of(SymID("symbol_test_v"))->get().avars[0], v);
 }
+
+TEST(SymID, AnonymousSymbols) {
+  auto& table = SymbolTable::instance();
+  size_t named_before = table.num_named();
+  SymID a = SymID::fresh();
+  SymID n("symbol_test_after_fresh");
+  SymID b = SymID::fresh();
+  // Identifiers are dense and increasing, named and anonymous symbols interleaved.
+  EXPECT_EQ(n.id(), a.id() + 1);
+  EXPECT_EQ(b.id(), n.id() + 1);
+  EXPECT_EQ(table.size(), static_cast<size_t>(b.id()) + 1);
+  // Anonymous symbols are not stored among the named ones.
+  EXPECT_EQ(table.num_named(), named_before + 1);
+  EXPECT_TRUE(a.is_valid());
+  EXPECT_FALSE(a.is_named());
+  EXPECT_TRUE(n.is_named());
+  EXPECT_NE(a, b);
+  EXPECT_EQ(a.to_string(), "_" + std::to_string(a.id()));
+  EXPECT_EQ(n.to_string(), "symbol_test_after_fresh");
+  EXPECT_FALSE(SymID::find(a.to_string().c_str()).has_value());
+  EXPECT_FALSE(SymID().is_named());
+  EXPECT_EQ(SymID().to_string(), "<invalid symbol>");
+  // A named symbol interned after many anonymous ones is still found by name and by identifier.
+  for(int i = 0; i < 1000; ++i) { SymID::fresh(); }
+  SymID m("symbol_test_after_many_fresh");
+  EXPECT_TRUE(m.is_named());
+  EXPECT_EQ(m.str(), "symbol_test_after_many_fresh");
+  EXPECT_EQ(*SymID::find("symbol_test_after_many_fresh"), m);
+  EXPECT_EQ(n.str(), "symbol_test_after_fresh");
+#ifdef DEBUG
+  ASSERT_DEATH(a.str(), "");
+#endif
+}
+
+TEST(SymID, AnonymousVariablesInEnvironments) {
+  VarEnv<standard_allocator> env;
+  SymID t = SymID::fresh();
+  AVar v = env.extends_vars(0, t, S(S::Int));
+  ASSERT_TRUE(env.variable_of(t).has_value());
+  EXPECT_EQ(env.name_of(v), t);
+  EXPECT_TRUE(env.contains(t));
+  EXPECT_FALSE(env.contains(SymID::fresh()));
+  // Printing an anonymous variable does not need a name.
+  testing::internal::CaptureStdout();
+  F::make_lvar(t).print();
+  EXPECT_EQ(testing::internal::GetCapturedStdout(), "% " + t.to_string());
+}

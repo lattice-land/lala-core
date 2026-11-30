@@ -172,7 +172,7 @@ private:
 
   bool declare(const F& f) {
     const auto& [lvar, sort] = f.exists();
-    const std::string& name = lvar.str();
+    std::string name = lvar.to_string();
     sort_type s(sort);
     auto it = scope.find(lvar);
     if(it != scope.end()) {
@@ -225,7 +225,7 @@ public:
         if(var.has_value()) {
           return SortInfo(sort_type(var->get().sort));
         }
-        error(f, "Undeclared variable `" + f.lv().str() + "`.");
+        error(f, "Undeclared variable `" + f.lv().to_string() + "`.");
         return {};
       }
       case F::E: return SortInfo(make_sort(sort_type::Bool));
