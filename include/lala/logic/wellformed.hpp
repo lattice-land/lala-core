@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include "ast.hpp"
 #include "env.hpp"
+#include "formula_arena.hpp"
 
 /** This file checks that a formula is well-formed with respect to the sorted signature `Sig`.
  * The sort of each variable is given by an existential quantifier occurring in the formula, or by the environment.
@@ -19,10 +20,10 @@
 
 namespace lala {
 
-/** Explain why a formula is not well-formed: `subformula` is the smallest subformula exhibiting the problem. */
+/** Explain why a formula is not well-formed: `subformula` is the smallest subformula exhibiting the problem (a copy, stored as the only root of its arena). */
 template <class Allocator>
 struct WFDiagnostic {
-  TFormula<Allocator> subformula;
+  FormulaArena<Allocator> subformula;
   std::string message;
 
   void print() const {
@@ -73,7 +74,8 @@ private:
   diagnostic_type& diag;
 
   bool error(const F& f, const std::string& msg) {
-    diag.subformula = f;
+    diag.subformula = FormulaArena<allocator_type>();
+    diag.subformula.push_root(copy_into(f, diag.subformula), false);
     diag.message = msg;
     return false;
   }
@@ -258,8 +260,8 @@ private:
     }
     std::optional<SortInfo> elem;
     for(int i = 0; i < set.size(); ++i) {
-      for(const F* bound : {&battery::get<0>(set[i]), &battery::get<1>(set[i])}) {
-        auto s = infer(*bound);
+      for(int b = 0; b < 2; ++b) {
+        auto s = infer(b == 0 ? battery::get<0>(set[i]) : battery::get<1>(set[i]));
         if(!s.has_value()) { return {}; }
         if(!elem.has_value()) {
           elem = std::move(s);
@@ -276,7 +278,7 @@ private:
     if(!elem->sort.has_value()) {
       return SortInfo::make_any_set(); // Set of empty sets: we do not track nested unknown sorts.
     }
-    return SortInfo(sort_type(sort_type::Set, sort_type(*elem->sort), f.s().get_allocator()));
+    return SortInfo(sort_type(sort_type::Set, sort_type(*elem->sort), allocator_type()));
   }
 
   std::optional<SortInfo> infer_seq(const F& f) {

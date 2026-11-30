@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <initializer_list>
 #include <string>
 #include "battery/vector.hpp"
@@ -324,6 +325,32 @@ public:
       push_word(static_cast<uint32_t>(bits >> 32));
     }
     return res;
+  }
+
+  /** A deep copy of the term `r` of `other` (possibly this arena) into this arena. Shared nodes are copied as many times as they occur. */
+  template <class Alloc2>
+  Ref copy_from(const FormulaArena<Alloc2>& other, Ref r) {
+    if(!r.is_node()) {
+      return r;
+    }
+    switch(other.kind(r)) {
+      case NodeKind::BIG_INT: return make_int(other.int_value(r));
+      case NodeKind::REAL: return make_real(battery::get<0>(other.real(r)), battery::get<1>(other.real(r)));
+      case NodeKind::EXISTS: return make_exists(other.exists_var(r), other.exists_sort(r));
+      case NodeKind::SET:
+      case NodeKind::APP: {
+        // The children are read by index: `other` might be this arena, whose buffer can be reallocated by the copies.
+        size_t k = other.children(r).size();
+        battery::vector<Ref, allocator_type> copied(get_allocator());
+        copied.reserve(k);
+        for(size_t i = 0; i < k; ++i) {
+          copied.push_back(copy_from(other, other.child(r, i)));
+        }
+        battery::span<const Ref> cs(copied.data(), copied.size());
+        return other.kind(r) == NodeKind::SET ? make_set(cs) : make(other.op(r), cs, false);
+      }
+      default: assert(false); return r;
+    }
   }
 
   /* --- Roots --- */
@@ -661,6 +688,7 @@ public:
   using allocator_type = Allocator;
   using arena_type = FormulaArena<Allocator>;
   using this_type = Term<Allocator>;
+  using Existential = battery::tuple<SymID, Sort<Allocator>>;
 
   /** The kinds of terms, numbered as the alternatives of `TFormula`. */
   static constexpr size_t B = 0;
@@ -759,6 +787,44 @@ public:
 
   CUDA Intervals s() const { return Intervals(arena_, arena_.children(ref_)); }
 
+  /** The sort of the term when it can be determined without an environment (as `TFormula::sort`). */
+  std::optional<Sort<Allocator>> sort() const {
+    using sort_t = Sort<Allocator>;
+    switch(index()) {
+      case B: return sort_t(sort_t::Bool);
+      case Z: return sort_t(sort_t::Int);
+      case R: return sort_t(sort_t::Real);
+      case S: {
+        auto set = s();
+        for(size_t i = 0; i < set.size(); ++i) {
+          auto subsort = battery::get<0>(set[i]).sort();
+          if(!subsort.has_value()) {
+            subsort = battery::get<1>(set[i]).sort();
+          }
+          if(subsort.has_value()) {
+            return sort_t(sort_t::Set, std::move(*subsort), arena_.get_allocator());
+          }
+        }
+        break;
+      }
+      case E: return exists_sort();
+      case Seq: {
+        auto res = result_sort_of<Allocator>(sig());
+        if(res.has_value()) {
+          return res;
+        }
+        for(size_t i = (sig() == ITE ? 1 : 0); i < arity(); ++i) {
+          auto subsort = seq(i).sort();
+          if(subsort.has_value()) {
+            return subsort;
+          }
+        }
+        break;
+      }
+    }
+    return {};
+  }
+
   CUDA bool is_logical() const { return is(Seq) && ::lala::is_logical(sig()); }
   CUDA bool is_predicate() const { return is(Seq) && ::lala::is_predicate(sig()); }
   CUDA bool is_comparison() const { return is(Seq) && is_arithmetic_comparison(sig()); }
@@ -778,6 +844,20 @@ bool operator!=(const Term<Alloc1>& a, const Term<Alloc2>& b) {
 }
 
 /* --- Conversion from and to `TFormula` (for the migration) --- */
+
+template <class Alloc, class Alloc2, class ESig>
+Ref from_tformula(const TFormula<Alloc2, ESig>& f, FormulaArena<Alloc>& arena);
+
+/** Copy the term `t` (a `TFormula` or a `Term`) into `arena`. */
+template <class Alloc, class Alloc2, class ESig>
+Ref copy_into(const TFormula<Alloc2, ESig>& t, FormulaArena<Alloc>& arena) {
+  return from_tformula(t, arena);
+}
+
+template <class Alloc, class Alloc2>
+Ref copy_into(const Term<Alloc2>& t, FormulaArena<Alloc>& arena) {
+  return arena.copy_from(t.arena(), t.ref());
+}
 
 /** Add `f` to `arena` (without flattening, so that the conversion back gives `f`). */
 template <class Alloc, class Alloc2, class ESig>

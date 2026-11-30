@@ -5,14 +5,29 @@
 
 #include "ast.hpp"
 #include <map>
+#include <optional>
 #include <unordered_map>
 
 namespace lala {
 
+/* The read-only functions are templated on the formula `F`, which is either a `TFormula` or a `Term` of a `FormulaArena`: they only use the accessors common to both. */
+
+namespace impl {
+  /** The children of an application of a built-in (`Seq`) or extended (`ESeq`) symbol. */
+  template <class F>
+  CUDA decltype(auto) children_of(const F& f) {
+    if(f.is(F::Seq)) {
+      return f.seq();
+    }
+    else {
+      return f.eseq();
+    }
+  }
+}
+
 /** \return `true` if the formula `f` has the shape `variable <sig> constant`. */
-template<class Allocator, class ExtendedSig>
-CUDA NI bool is_v_op_constant(const TFormula<Allocator, ExtendedSig>& f, Sig sig) {
-  using F = TFormula<Allocator, ExtendedSig>;
+template<class F>
+CUDA NI bool is_v_op_constant(const F& f, Sig sig) {
   return f.is(F::Seq)
     && f.sig() == sig
     && f.seq(0).is(F::LV)
@@ -20,9 +35,8 @@ CUDA NI bool is_v_op_constant(const TFormula<Allocator, ExtendedSig>& f, Sig sig
 }
 
 /** \return `true` if the formula `f` has the shape `variable op integer constant`, e.g., `x < 4`. */
-template<class Allocator, class ExtendedSig>
-CUDA NI bool is_v_op_z(const TFormula<Allocator, ExtendedSig>& f, Sig sig) {
-  using F = TFormula<Allocator, ExtendedSig>;
+template<class F>
+CUDA NI bool is_v_op_z(const F& f, Sig sig) {
   return f.is(F::Seq)
     && f.sig() == sig
     && f.seq(0).is(F::LV)
@@ -30,9 +44,8 @@ CUDA NI bool is_v_op_z(const TFormula<Allocator, ExtendedSig>& f, Sig sig) {
 }
 
 /** \return `true` if the formula `f` has the shape `variable = variable` (integer, real or polymorphic equality) or `variable <=> variable`. */
-template<class Allocator, class ExtendedSig>
-CUDA NI bool is_var_equality(const TFormula<Allocator, ExtendedSig>& f) {
-  using F = TFormula<Allocator, ExtendedSig>;
+template<class F>
+CUDA NI bool is_var_equality(const F& f) {
   return f.is(F::Seq)
     && (f.sig() == ZEQ || f.sig() == REQ || f.sig() == EQ || f.sig() == EQUIV)
     && f.seq(0).is(F::LV)
@@ -50,8 +63,8 @@ CUDA NI TFormula<Allocator> make_v_op_z(SymID v, Sig sig, logic_int z, const All
  * - Sets: `op` itself, since the polymorphic comparisons are the lexicographic order on sets, which has no monomorphic symbol. The inclusion order is `SUBSETEQ`, `SUPSETEQ`, etc.
  * - Otherwise: the `Z*` comparison (e.g., `ZLEQ`). This covers integers, Booleans, and the formulas whose sort cannot be recovered without an environment (e.g., variables).
  */
-template <class Allocator>
-CUDA Sig instantiate_op(Sig op, const TFormula<Allocator>& f) {
+template <class F>
+CUDA Sig instantiate_op(Sig op, const F& f) {
   assert(is_polymorphic_comparison(op));
   auto sort = f.sort();
   if(sort.has_value() && sort->is_set()) {
@@ -85,16 +98,15 @@ CUDA NI Sig eq_of_result(Sig sig) {
 }
 
 /** The equality predicate suited to the constant `c`. */
-template <class Allocator, class ExtendedSig>
-CUDA NI Sig eq_of_value(const TFormula<Allocator, ExtendedSig>& c) {
+template <class F>
+CUDA NI Sig eq_of_value(const F& c) {
   auto sort = c.sort();
   return sort.has_value() ? eq_of_sort(*sort) : EQ;
 }
 
 /** The equality predicate suited to the variable declared in `decl` (an existential, possibly in a conjunction). */
-template <class Allocator, class ExtendedSig>
-CUDA NI Sig eq_of_decl(const TFormula<Allocator, ExtendedSig>& decl) {
-  using F = TFormula<Allocator, ExtendedSig>;
+template <class F>
+CUDA NI Sig eq_of_decl(const F& decl) {
   if(decl.is(F::E)) {
     return eq_of_sort(battery::get<1>(decl.exists()));
   }
@@ -105,43 +117,31 @@ CUDA NI Sig eq_of_decl(const TFormula<Allocator, ExtendedSig>& decl) {
 }
 
 namespace impl {
-  template<class Allocator, class ExtendedSig>
-  CUDA NI const TFormula<Allocator, ExtendedSig>& var_in_impl(const TFormula<Allocator, ExtendedSig>& f, bool& found);
-
-  template<size_t n, class Allocator, class ExtendedSig>
-  CUDA NI const TFormula<Allocator, ExtendedSig>& find_var_in_seq(const TFormula<Allocator, ExtendedSig>& f, bool& found) {
-    const auto& children = battery::get<1>(battery::get<n>(f.data()));
-    for(int i = 0; i < children.size(); ++i) {
-      const auto& subformula = var_in_impl(children[i], found);
-      if(found) {
-        return subformula;
-      }
-    }
-    return f;
-  }
-
-  template<class Allocator, class ExtendedSig>
-  CUDA NI const TFormula<Allocator, ExtendedSig>& var_in_impl(const TFormula<Allocator, ExtendedSig>& f, bool& found)
-  {
-    using F = TFormula<Allocator, ExtendedSig>;
+  /** The first variable or quantifier of `f`, in depth-first order. */
+  template<class F>
+  CUDA NI std::optional<F> first_var(const F& f) {
     switch(f.index()) {
-      case F::Z:
-      case F::R:
-      case F::S:
-        return f;
       case F::E:
       case F::LV:
-        found = true;
         return f;
-      case F::Seq: return find_var_in_seq<F::Seq>(f, found);
-      case F::ESeq: return find_var_in_seq<F::ESeq>(f, found);
-      default: printf("var_in: formula not handled.\n"); assert(false); return f;
+      case F::Seq:
+      case F::ESeq: {
+        const auto& children = children_of(f);
+        for(int i = 0; i < children.size(); ++i) {
+          auto v = first_var(children[i]);
+          if(v.has_value()) {
+            return v;
+          }
+        }
+        return {};
+      }
+      default: return {};
     }
   }
 
-  template<size_t n, class F>
+  template<class F>
   CUDA NI int num_vars_in_seq(const F& f) {
-    const auto& children = battery::get<1>(battery::get<n>(f.data()));
+    const auto& children = children_of(f);
     int total = 0;
     for(int i = 0; i < children.size(); ++i) {
       total += num_vars(children[i]);
@@ -152,9 +152,9 @@ namespace impl {
   template<class F>
   CUDA NI int num_qf_vars(const F& f);
 
-  template<size_t n, class F>
+  template<class F>
   CUDA NI int num_qf_vars_in_seq(const F& f) {
-    const auto& children = battery::get<1>(battery::get<n>(f.data()));
+    const auto& children = children_of(f);
     int total = 0;
     for(int i = 0; i < children.size(); ++i) {
       total += num_qf_vars(children[i]);
@@ -166,13 +166,13 @@ namespace impl {
   CUDA NI int num_qf_vars(const F& f) {
     switch(f.index()) {
       case F::E: return 1;
-      case F::Seq: return num_qf_vars_in_seq<F::Seq>(f);
-      case F::ESeq: return num_qf_vars_in_seq<F::ESeq>(f);
+      case F::Seq:
+      case F::ESeq: return num_qf_vars_in_seq(f);
       default: return 0;
     }
   }
 
-  template<size_t n, class F>
+  template<class F>
   CUDA NI bool has_n_vars_in_seq(const F& f, int nvars, int& count);
 
   /** \return `true` if `num_vars(f) == nvars`, `false` otherwise. */
@@ -182,15 +182,15 @@ namespace impl {
       case F::E:
       case F::LV:
         return ++count == nvars;
-      case F::Seq: return has_n_vars_in_seq<F::Seq>(f, nvars, count);
-      case F::ESeq: return has_n_vars_in_seq<F::ESeq>(f, nvars, count);
+      case F::Seq:
+      case F::ESeq: return has_n_vars_in_seq(f, nvars, count);
       default: return count == nvars;
     }
   }
 
-  template<size_t n, class F>
+  template<class F>
   CUDA NI bool has_n_vars_in_seq(const F& f, int nvars, int& count) {
-    const auto& children = battery::get<1>(battery::get<n>(f.data()));
+    const auto& children = children_of(f);
     for(int i = 0; i < children.size(); ++i) {
       has_n_vars(children[i], nvars, count);
       if(count > nvars) {
@@ -201,12 +201,11 @@ namespace impl {
   }
 }
 
-/** \return The first variable occurring in the formula, or any other subformula if the formula does not contain a variable.
-    It returns either a logical variable, an abstract variable or a quantifier. */
-template<typename Allocator, typename ExtendedSig>
-CUDA const TFormula<Allocator, ExtendedSig>& var_in(const TFormula<Allocator, ExtendedSig>& f) {
-  bool found = false;
-  return impl::var_in_impl(f, found);
+/** \return The first variable or quantifier occurring in the formula (in depth-first order), or the formula itself if it does not contain a variable. */
+template<class F>
+CUDA F var_in(const F& f) {
+  auto v = impl::first_var(f);
+  return v.has_value() ? *v : f;
 }
 
 /** \return The number of variables occurring in the formula `F` including existential quantifiers and logical variables.
@@ -218,8 +217,8 @@ CUDA NI int num_vars(const F& f)
     case F::E:
     case F::LV:
       return 1;
-    case F::Seq: return impl::num_vars_in_seq<F::Seq>(f);
-    case F::ESeq: return impl::num_vars_in_seq<F::ESeq>(f);
+    case F::Seq:
+    case F::ESeq: return impl::num_vars_in_seq(f);
     default: return 0;
   }
 }

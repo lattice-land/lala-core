@@ -4,6 +4,7 @@
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
 #include "lala/logic/ternarize.hpp"
+#include "lala/logic/formula_arena.hpp"
 
 using namespace lala;
 using namespace battery;
@@ -36,24 +37,54 @@ namespace {
     return F::make_nary(AND, std::move(seq));
   }
 
+  using Arena = FormulaArena<standard_allocator>;
+  using T = Term<standard_allocator>;
+
+  /** Run `check` on `f`, and on the same formula as a `Term` of a `FormulaArena`: the read-only algorithms work on both representations. */
+  template <class Check>
+  void on_both(const F& f, Check check) {
+    check(f);
+    Arena arena;
+    Ref r = from_tformula(f, arena);
+    check(T(arena, r));
+  }
+
   void expect_sort(const F& f, S::Tag tag) {
-    auto s = f.sort();
-    ASSERT_TRUE(s.has_value());
-    EXPECT_EQ(s->tag, tag);
+    on_both(f, [&](const auto& g) {
+      auto s = g.sort();
+      ASSERT_TRUE(s.has_value());
+      EXPECT_EQ(s->tag, tag);
+    });
   }
 
   void expect_wellformed(const F& f) {
-    WFDiagnostic<standard_allocator> diag;
-    bool res = is_wellformed(with_decls(f), VarEnv<standard_allocator>(), diag);
-    if(!res) { diag.print(); }
-    EXPECT_TRUE(res);
+    on_both(with_decls(f), [](const auto& g) {
+      WFDiagnostic<standard_allocator> diag;
+      bool res = is_wellformed(g, VarEnv<standard_allocator>(), diag);
+      if(!res) { diag.print(); }
+      EXPECT_TRUE(res);
+    });
   }
 
-  /** `f` is ill-formed, and the diagnostic message contains `msg`. */
-  void expect_illformed(const F& f, const std::string& msg) {
+  /** The diagnostic of the ill-formed formula `f`: its message, and the printed subformula. */
+  template <class G>
+  std::pair<std::string, std::string> diagnostic_of(const G& g, const VarEnv<standard_allocator>& env = VarEnv<standard_allocator>()) {
     WFDiagnostic<standard_allocator> diag;
-    EXPECT_FALSE(is_wellformed(with_decls(f), VarEnv<standard_allocator>(), diag));
-    EXPECT_NE(diag.message.find(msg), std::string::npos) << "message: " << diag.message;
+    EXPECT_FALSE(is_wellformed(g, env, diag));
+    testing::internal::CaptureStdout();
+    diag.print();
+    return {diag.message, testing::internal::GetCapturedStdout()};
+  }
+
+  /** `f` is ill-formed, and the diagnostic message contains `msg`; both representations give the same diagnostic. */
+  void expect_illformed(const F& f, const std::string& msg, const VarEnv<standard_allocator>& env = VarEnv<standard_allocator>(), bool decls = true) {
+    F g = decls ? with_decls(f) : f;
+    auto d1 = diagnostic_of(g, env);
+    EXPECT_NE(d1.first.find(msg), std::string::npos) << "message: " << d1.first;
+    Arena arena;
+    Ref r = from_tformula(g, arena);
+    auto d2 = diagnostic_of(T(arena, r), env);
+    EXPECT_EQ(d1, d2);
   }
 }
 
@@ -242,10 +273,9 @@ TEST(SortedSignature, IllFormed) {
     EXPECT_FALSE(is_wellformed(real(1.5)));
     EXPECT_TRUE(is_wellformed(F::make_bool(true)));
   }
+  expect_illformed(F::make_unary(BOOL2INT, F::make_bool(true)), "A formula must have the sort Bool, but this term has sort Int (use `int2bool`", VarEnv<standard_allocator>(), false);
   // Conflicting declarations.
-  WFDiagnostic<standard_allocator> diag;
-  EXPECT_FALSE(is_wellformed(F::make_binary(exists("x", S::Int), AND, exists("x", S::Real)), VarEnv<standard_allocator>(), diag));
-  EXPECT_NE(diag.message.find("declared with the sorts"), std::string::npos);
+  expect_illformed(F::make_binary(exists("x", S::Int), AND, exists("x", S::Real)), "declared with the sorts", VarEnv<standard_allocator>(), false);
 }
 
 TEST(SortedSignature, Environment) {
@@ -255,8 +285,14 @@ TEST(SortedSignature, Environment) {
   EXPECT_FALSE(is_wellformed(F::make_binary(var("x"), RLEQ, real(1.0)), env));
   // A declaration conflicting with the environment.
   EXPECT_FALSE(is_wellformed(exists("x", S::Bool), env));
-  auto s = sort_of_term(F::make_unary(INT2REAL, var("x")), env);
-  ASSERT_TRUE(s.has_value());
-  EXPECT_TRUE(s->is_real());
-  EXPECT_FALSE(sort_of_term(F::make_binary(var("x"), RADD, var("x")), env).has_value());
+  expect_illformed(exists("x", S::Bool), "declared", env, false);
+  expect_illformed(F::make_binary(var("x"), RLEQ, real(1.0)), "", env, false);
+  on_both(F::make_unary(INT2REAL, var("x")), [&](const auto& g) {
+    auto s = sort_of_term(g, env);
+    ASSERT_TRUE(s.has_value());
+    EXPECT_TRUE(s->is_real());
+  });
+  on_both(F::make_binary(var("x"), RADD, var("x")), [&](const auto& g) {
+    EXPECT_FALSE(sort_of_term(g, env).has_value());
+  });
 }
