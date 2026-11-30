@@ -125,6 +125,8 @@ enum Sig {
   ///@}
 };
 
+static_assert(NUM_BUILTIN_SYMBOLS == MINIMIZE + 1, "The identifiers reserved for the built-in symbols in the `SymbolTable` must match `Sig`.");
+
 /** Pretty-printing of the symbols. Integer symbols and polymorphic comparisons use the usual notation, while real symbols are suffixed by a dot when the integer symbol has the same notation (e.g., `+` and `+.`). */
 CUDA NI inline const char* string_of_sig(Sig sig) {
   switch(sig) {

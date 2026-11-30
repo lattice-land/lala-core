@@ -129,3 +129,13 @@ TEST(SymID, AnonymousVariablesInEnvironments) {
   F::make_lvar(t).print();
   EXPECT_EQ(testing::internal::GetCapturedStdout(), "% " + t.to_string());
 }
+
+TEST(SymID, BuiltinIdentifiersAreReserved) {
+  // The identifiers of the built-in symbols (`Sig`) are reserved and anonymous.
+  for(int i = 0; i < NUM_BUILTIN_SYMBOLS; ++i) {
+    EXPECT_FALSE(SymbolTable::instance().is_named(i));
+  }
+  EXPECT_GE(SymID("symbol_test_first_named").id(), NUM_BUILTIN_SYMBOLS);
+  EXPECT_GE(SymID::fresh().id(), NUM_BUILTIN_SYMBOLS);
+  EXPECT_GE(SymbolTable::instance().size(), static_cast<size_t>(NUM_BUILTIN_SYMBOLS));
+}

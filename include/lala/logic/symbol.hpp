@@ -15,6 +15,10 @@
 
 namespace lala {
 
+/** The identifiers `0..NUM_BUILTIN_SYMBOLS-1` are reserved for the built-in function and predicate symbols (`Sig` in `ast.hpp`, whose `Sig` value is the identifier).
+ * They are anonymous: no variable or extended symbol can have the same identifier. */
+inline constexpr int NUM_BUILTIN_SYMBOLS = 88;
+
 /** The table of the symbols, shared by the whole process.
  * The identifiers of the symbols are dense: they are given in increasing order, starting from 0.
  * A symbol is either named (`intern`), or anonymous (`fresh`), e.g. a temporary variable introduced by a transformation.
@@ -31,7 +35,7 @@ class SymbolTable {
   std::vector<std::pair<int, const std::string*>> named;
   int next_id;
 
-  SymbolTable(): next_id(0) {}
+  SymbolTable(): next_id(NUM_BUILTIN_SYMBOLS) {}
 
   std::vector<std::pair<int, const std::string*>>::const_iterator find_named(int id) const {
     auto it = std::lower_bound(named.begin(), named.end(), id,
