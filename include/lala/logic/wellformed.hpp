@@ -142,6 +142,38 @@ private:
       + std::to_string(i+1) + " has sort " + actual.to_string() + conversion_hint(actual, expected) + ".");
   }
 
+public:
+  /** The formula held by `arena` (the conjunction of its roots, read as `Term`s) is a formula, with the same diagnostics as `check_formula(and(roots...))` on `TFormula`. */
+  template <class Alloc2>
+  bool check_roots(const FormulaArena<Alloc2>& arena) {
+    auto roots = arena.roots();
+    if(roots.size() == 1) {
+      return check_formula(F(arena, roots[0]));
+    }
+    std::vector<SortInfo> args;
+    args.reserve(roots.size());
+    for(size_t i = 0; i < roots.size(); ++i) {
+      auto s = infer(F(arena, roots[i]));
+      if(!s.has_value()) {
+        return false;
+      }
+      args.push_back(std::move(*s));
+    }
+    for(size_t i = 0; i < args.size(); ++i) {
+      if(!args[i].is(sort_type::Bool)) {
+        diag.subformula = FormulaArena<allocator_type>();
+        for(size_t j = 0; j < roots.size(); ++j) {
+          diag.subformula.push_root(diag.subformula.copy_from(arena, roots[j]), false);
+        }
+        diag.message = "`and` expects an argument of sort Bool, but argument " + std::to_string(i + 1) + " has sort "
+          + args[i].to_string() + conversion_hint(args[i], sort_type::Bool) + ".";
+        return false;
+      }
+    }
+    return true;
+  }
+
+private:
   bool check_all_args(const F& f, const std::vector<SortInfo>& args, typename sort_type::Tag expected) {
     for(int i = 0; i < args.size(); ++i) {
       if(!check_arg(f, i, args[i], expected)) {
@@ -408,6 +440,18 @@ template <class F, class Env = VarEnv<battery::standard_allocator>>
 bool is_wellformed(const F& f, const Env& env, WFDiagnostic<typename F::allocator_type>& diag) {
   impl::WellformedChecker<F, Env> checker(env, diag);
   return checker.collect_existentials(f) && checker.check_formula(f);
+}
+
+/** \return `true` if the formula held by `arena` (the conjunction of its roots) is well-formed, with the same diagnostics as on the conjunction as a `TFormula`. */
+template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
+bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env, WFDiagnostic<Alloc>& diag) {
+  impl::WellformedChecker<Term<Alloc>, Env> checker(env, diag);
+  for(size_t i = 0; i < arena.roots().size(); ++i) {
+    if(!checker.collect_existentials(Term<Alloc>(arena, arena.roots()[i]))) {
+      return false;
+    }
+  }
+  return checker.check_roots(arena);
 }
 
 /** Same as above, when the explanation of the error is not needed. */

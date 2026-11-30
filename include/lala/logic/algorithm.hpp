@@ -1685,6 +1685,92 @@ Ref decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Ref f) {
   return f;
 }
 
+
+/* --- Building a formula of the same representation as another one (for the migration from `TFormula`) ---
+ * A `Term` is read-only: the new formula is built in a `scratch` arena owned by the caller. */
+
+template <class A, class E>
+TFormula<A, E> make_binary_like(const TFormula<A, E>& lhs, Sig sig, const TFormula<A, E>& rhs, FormulaArena<A>&) {
+  return TFormula<A, E>::make_binary(lhs, sig, rhs);
+}
+
+template <class A>
+Term<A> make_binary_like(const Term<A>& lhs, Sig sig, const Term<A>& rhs, FormulaArena<A>& scratch) {
+  Ref l = copy_into(lhs, scratch);
+  Ref r = copy_into(rhs, scratch);
+  return Term<A>(scratch, scratch.make(sig, {l, r}));
+}
+
+template <class A, class E>
+std::optional<TFormula<A, E>> negate_like(const TFormula<A, E>& f, FormulaArena<A>&) {
+  return negate(f);
+}
+
+template <class A>
+std::optional<Term<A>> negate_like(const Term<A>& f, FormulaArena<A>& scratch) {
+  Ref r = copy_into(f, scratch);
+  auto n = negate(scratch, r);
+  if(!n.has_value()) {
+    return {};
+  }
+  return Term<A>(scratch, *n);
+}
+
+
+/* --- Queries on the formula held by an arena (the conjunction of its roots) --- */
+
+template <class Alloc>
+size_t num_quantified_vars(const FormulaArena<Alloc>& arena) {
+  size_t n = 0;
+  for(size_t i = 0; i < arena.roots().size(); ++i) {
+    n += num_quantified_vars(Term<Alloc>(arena, arena.roots()[i]));
+  }
+  return n;
+}
+
+template <class Alloc>
+size_t num_constraints(const FormulaArena<Alloc>& arena) {
+  size_t n = 0;
+  for(size_t i = 0; i < arena.roots().size(); ++i) {
+    n += num_constraints(Term<Alloc>(arena, arena.roots()[i]));
+  }
+  return n;
+}
+
+template <class Alloc>
+std::optional<SymID> find_maximize_var(const FormulaArena<Alloc>& arena) {
+  for(size_t i = 0; i < arena.roots().size(); ++i) {
+    auto x = find_maximize_var(Term<Alloc>(arena, arena.roots()[i]));
+    if(x.has_value()) {
+      return x;
+    }
+  }
+  return std::nullopt;
+}
+
+template <class Alloc>
+std::optional<typename Term<Alloc>::Existential> find_existential_of(const FormulaArena<Alloc>& arena, const SymID& var) {
+  for(size_t i = 0; i < arena.roots().size(); ++i) {
+    auto e = find_existential_of(Term<Alloc>(arena, arena.roots()[i]), var);
+    if(e.has_value()) {
+      return e;
+    }
+  }
+  return std::nullopt;
+}
+
+template <class Alloc>
+FormulaStatistics analyze_formula(const FormulaArena<Alloc>& arena) {
+  FormulaStatistics stats;
+  for(size_t i = 0; i < arena.roots().size(); ++i) {
+    stats.num_var_occurrences += analyze_formula(Term<Alloc>(arena, arena.roots()[i]), stats, false);
+  }
+  for(const auto& [var, occ] : stats.vars_occurrences) {
+    stats.histogram_vars_degree[occ] += 1;
+  }
+  return stats;
+}
+
 }
 
 #endif

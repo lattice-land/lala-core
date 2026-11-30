@@ -64,9 +64,13 @@ namespace {
       if(!res) { diag.print(); }
       EXPECT_TRUE(res);
     });
+    // The formula held by an arena: the conjunction of its roots.
+    Arena arena;
+    roots_from_tformula(with_decls(f), arena);
+    EXPECT_TRUE(is_wellformed(arena));
   }
 
-  /** The diagnostic of the ill-formed formula `f`: its message, and the printed subformula. */
+  /** The diagnostic of the ill-formed formula `g` (a formula, or an arena): its message, and the printed subformula. */
   template <class G>
   std::pair<std::string, std::string> diagnostic_of(const G& g, const VarEnv<standard_allocator>& env = VarEnv<standard_allocator>()) {
     WFDiagnostic<standard_allocator> diag;
@@ -85,6 +89,11 @@ namespace {
     Ref r = from_tformula(g, arena);
     auto d2 = diagnostic_of(T(arena, r), env);
     EXPECT_EQ(d1, d2);
+    // The formula held by an arena (its roots are the conjuncts of `g`) gives the same diagnostic.
+    Arena roots;
+    roots_from_tformula(g, roots);
+    auto d3 = diagnostic_of(roots, env);
+    EXPECT_EQ(d1, d3);
   }
 }
 
@@ -274,6 +283,9 @@ TEST(SortedSignature, IllFormed) {
     EXPECT_TRUE(is_wellformed(F::make_bool(true)));
   }
   expect_illformed(F::make_unary(BOOL2INT, F::make_bool(true)), "A formula must have the sort Bool, but this term has sort Int (use `int2bool`", VarEnv<standard_allocator>(), false);
+  // Among several conjuncts (or roots), an integer term is reported as an argument of the toplevel conjunction.
+  // (`with_decls` adds 7 declarations before them.)
+  expect_illformed(F::make_binary(F::make_unary(BOOL2INT, var("b")), AND, F::make_binary(var("x"), ZLEQ, F::make_z(1))), "`and` expects an argument of sort Bool, but argument 8 has sort Int");
   // Conflicting declarations.
   expect_illformed(F::make_binary(exists("x", S::Int), AND, exists("x", S::Real)), "declared with the sorts", VarEnv<standard_allocator>(), false);
 }
