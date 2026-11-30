@@ -39,6 +39,13 @@ std::optional<logic_int> ground_eval(const Term<Alloc>& t, const Assignment& a) 
   }
   Sig sig = t.sig();
   size_t n = t.arity();
+  // A symbol applied to a wrong number of arguments has no value.
+  switch(sig) {
+    case AND: case OR: case ZADD: case ZMUL: break;
+    case NOT: case ZNEG: case ZABS: case BOOL2INT: case INT2BOOL: if(n != 1) { return {}; } break;
+    case ITE: if(n != 3) { return {}; } break;
+    default: if(n != 2) { return {}; } break;
+  }
   auto arg = [&](size_t i) { return ground_eval(t.seq(i), a); };
   // Short-circuit free evaluation of all arguments, except for the set of `IN`.
   std::vector<logic_int> v;
@@ -132,6 +139,7 @@ bool same_meaning(const Term<Alloc>& f, const Term<Alloc>& g, const std::vector<
 class RandomFormulas {
   using F = TFormula<battery::standard_allocator>;
   std::mt19937 rng;
+  bool with_ite;
 
   int pick(int n) { return std::uniform_int_distribution<int>(0, n - 1)(rng); }
   F ivar() { const char* names[] = {"x", "y", "z"}; return F::make_lvar(SymID(names[pick(3)])); }
@@ -148,7 +156,8 @@ class RandomFormulas {
   }
 
 public:
-  RandomFormulas(unsigned seed): rng(seed) {}
+  /** `with_ite`: generate `ITE` terms (not supported by the ternarization). */
+  RandomFormulas(unsigned seed, bool with_ite = true): rng(seed), with_ite(with_ite) {}
 
   F int_term(int depth) {
     if(depth <= 0 || pick(4) == 0) {
@@ -164,7 +173,7 @@ public:
       case 6: { Sig divs[] = {ZTDIV, ZFDIV, ZCDIV, ZEDIV}; return F::make_binary(int_term(depth - 1), divs[pick(4)], int_term(depth - 1)); }
       case 7: { Sig mods[] = {ZTMOD, ZFMOD, ZCMOD, ZEMOD}; return F::make_binary(int_term(depth - 1), mods[pick(4)], int_term(depth - 1)); }
       case 8: return F::make_unary(BOOL2INT, bool_term(depth - 1));
-      case 9: return F::make_nary(ITE, F::Sequence({bool_term(depth - 1), int_term(depth - 1), int_term(depth - 1)}));
+      case 9: if(with_ite) { return F::make_nary(ITE, F::Sequence({bool_term(depth - 1), int_term(depth - 1), int_term(depth - 1)})); } return int_term(depth - 1);
       case 10: return F::make_binary(int_term(depth - 1), ZPOW, F::make_z(pick(3)));
       default: return F::make_binary(ivar(), ZADD, k());
     }
