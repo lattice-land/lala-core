@@ -156,9 +156,9 @@ public:
 
 public:
 
-  // `f` must be a formula from `formulas`.
-  CUDA AVar var_of(const TFormula<allocator_type>& f) const {
-    using F = TFormula<allocator_type>;
+  /** The variable of the store of `f`, a variable occurrence (a `TFormula` or a `Term`). */
+  template <class F>
+  CUDA AVar var_of(const F& f) const {
     assert(f.is(F::LV));
     assert(env.variable_of(f.lv()).has_value());
     assert(env.variable_of(f.lv())->get().avar_of(store_aty).has_value());
@@ -269,12 +269,51 @@ public:
     return has_changed;
   }
 
-  /** Perform algebraic simplification on the TNF.
+  /** Perform algebraic simplification on the TNF (a sequence of `TFormula`).
    * The non-eliminated constraints are assumed to be in TNF.
    */
   template <class Seq>
   CUDA bool algebraic_simplify(Seq& tnf, SimplifierStats& stats) {
     using F = typename Seq::value_type;
+    return algebraic_simplify_impl(tnf, stats,
+      [&](int i, int y) {
+        tnf[i].seq(1) = F::make_binary(
+          F::make_lvar(env.name_of(AVar{store_aty, y})),
+          ZMUL,
+          F::make_lvar(SymID("__CONSTANT_2")));
+      },
+      [&](int i, int x2, int y2) {
+        tnf[i].seq(0) = F::make_lvar(SymID("__CONSTANT_1"));
+        tnf[i].seq(1) = F::make_binary(
+          F::make_lvar(env.name_of(AVar{store_aty, x2})),
+          ZLEQ,
+          F::make_lvar(env.name_of(AVar{store_aty, y2})));
+      });
+  }
+
+  /** Perform algebraic simplification on the TNF of `arena`: its roots, at the positions given to `initialize_tnf`.
+   * The rewritten constraints are edited in place (their nodes are not shared). */
+  template <class Alloc2>
+  bool algebraic_simplify(FormulaArena<Alloc2>& arena, SimplifierStats& stats) {
+    typename Term<Alloc2>::Children tnf(arena, arena.roots());
+    return algebraic_simplify_impl(tnf, stats,
+      [&](int i, int y) {
+        Ref mul = arena.make(ZMUL, {Ref::var(env.name_of(AVar{store_aty, y})), Ref::var(SymID("__CONSTANT_2"))});
+        arena.children_mut(arena.roots()[i])[1] = mul;
+      },
+      [&](int i, int x2, int y2) {
+        Ref leq = arena.make(ZLEQ, {Ref::var(env.name_of(AVar{store_aty, x2})), Ref::var(env.name_of(AVar{store_aty, y2}))});
+        auto cs = arena.children_mut(arena.roots()[i]);
+        cs[0] = Ref::var(SymID("__CONSTANT_1"));
+        cs[1] = leq;
+      });
+  }
+
+private:
+  /** The algebraic simplifications, independent of the representation of the formulas.
+   * `replace_by_mul2(i, y)` rewrites the constraint `i` into `x = y * 2`, and `replace_by_leq(i, x2, y2)` into `1 = (x2 <= y2)`. */
+  template <class Seq, class ReplaceByMul2, class ReplaceByLeq>
+  CUDA bool algebraic_simplify_impl(const Seq& tnf, SimplifierStats& stats, ReplaceByMul2&& replace_by_mul2, ReplaceByLeq&& replace_by_leq) {
     constexpr universe_type ZERO(0,0);
     constexpr universe_type ONE(1,1);
     auto& vstore = *sub;
@@ -308,10 +347,7 @@ public:
             }
             /** x = y + y -> x = y * 2 */
             else if(y == z) {
-              tnf[i].seq(1) = F::make_binary(
-                F::make_lvar(env.name_of(AVar{store_aty, y})),
-                ZMUL,
-                F::make_lvar(SymID("__CONSTANT_2")));
+              replace_by_mul2(i, y);
             }
             break;
           }
@@ -404,11 +440,7 @@ public:
               if(sig == ZMAX) {
                 std::swap(x2, y2);
               }
-              tnf[i].seq(0) = F::make_lvar(SymID("__CONSTANT_1"));
-              tnf[i].seq(1) = F::make_binary(
-                F::make_lvar(env.name_of(AVar{store_aty, x2})),
-                ZLEQ,
-                F::make_lvar(env.name_of(AVar{store_aty, y2})));
+              replace_by_leq(i, x2, y2);
             }
             break;
           }
@@ -660,6 +692,93 @@ public:
     return seq.size() == 0 ? F::make_true() : F::make_nary(AND, std::move(seq));
   }
 
+  /* --- On a `FormulaArena` --- */
+
+private:
+  template <class Alloc2, class U>
+  Ref domain_of(FormulaArena<Alloc2>& arena, AVar x, const U& u) const {
+    if(u.is_bot()) { return Ref::boolean(false); }
+    if(u.is_top()) { return Ref::boolean(true); }
+    Ref var = Ref::var(env.name_of(x));
+    if(u.lb().is_top()) {
+      return arena.make(ZLEQ, {var, arena.make_int(u.ub().load())});
+    }
+    else if(u.ub().is_top()) {
+      return arena.make(ZGEQ, {var, arena.make_int(u.lb().load())});
+    }
+    Ref set = arena.make_set({arena.make_int(u.lb().load()), arena.make_int(u.ub().load())});
+    return arena.make(IN, {var, set});
+  }
+
+  /** The representative of the variable `f`, or its constant if it is eliminated (see `substitute_var`). */
+  template <class Alloc2>
+  Ref substitute_var(FormulaArena<Alloc2>& arena, Ref f) const {
+    AVar x = var_of(Term<Alloc2>(arena, f));
+    int root = equivalence_classes[x.vid()];
+    if(x.vid() != root) {
+      x = AVar{store_aty, root};
+      f = Ref::var(env.name_of(x));
+    }
+    if(eliminated_variables.test(x.vid())) {
+      logic_int k = (*sub)[x.vid()].lb().load();
+      if(env[x].sort.is_bool()) {
+        return Ref::boolean(k != 0);
+      }
+      return arena.make_int(k);
+    }
+    return f;
+  }
+
+public:
+  /** Substitute in place each variable of `f` (in an arena) by its representative, or by its constant if it is eliminated.
+   * \return `f`, or the substituted variable if `f` is a variable. */
+  template <class Alloc2>
+  Ref substitute(FormulaArena<Alloc2>& arena, Ref f) const {
+    if(f.is_var()) {
+      return substitute_var(arena, f);
+    }
+    if(arena.is_app(f)) {
+      size_t n = arena.arity(f);
+      for(size_t i = 0; i < n; ++i) {
+        Ref c = arena.child(f, i);
+        Ref r = substitute(arena, c);
+        if(r != c) {
+          arena.children_mut(f)[i] = r;
+        }
+      }
+    }
+    return f;
+  }
+
+  /** The stage `deinterpret` on `arena`, in place: the roots become the existentials and the domains of the remaining variables,
+   * followed by the non-eliminated constraints of the TNF (the roots at the positions given to `initialize_tnf`), substituted if `substitute`. */
+  template <class Alloc2>
+  void deinterpret(FormulaArena<Alloc2>& arena, bool substitute) {
+    if(is_bot()) {
+      arena.clear_roots();
+      arena.push_root(Ref::boolean(false));
+      return;
+    }
+    if(eliminated_variables.all() || eliminated_formulas.all()) {
+      arena.clear_roots();
+      return;
+    }
+    battery::vector<Ref, Alloc2> rs(arena.get_allocator());
+    for(int i = 0; i < equivalence_classes.size(); ++i) {
+      if(equivalence_classes[i] == i && !eliminated_variables.test(i)) {
+        const auto& x = env[AVar{store_aty, i}];
+        rs.push_back(arena.make_exists(x.name, x.sort));
+        rs.push_back(domain_of(arena, AVar{store_aty, i}, constants[i]));
+      }
+    }
+    for(size_t i = 0; i < arena.roots().size(); ++i) {
+      if(!eliminated_formulas.test(i)) {
+        Ref r = arena.roots()[i];
+        rs.push_back(substitute ? this->substitute(arena, r) : r);
+      }
+    }
+    arena.set_roots(battery::span<const Ref>(rs.data(), rs.size()));
+  }
 };
 
 } // namespace lala
