@@ -11,7 +11,7 @@
 
 namespace lala {
 
-/* The read-only functions are templated on the formula `F`, which is either a `TFormula` or a `Term` of a `FormulaArena`: they only use the accessors common to both. */
+/* The read-only functions are templated on the formula `F`, a `Term` of a `FormulaArena` (they only use its accessors). */
 
 namespace impl {
   /** The children of an application of a built-in (`Seq`) or extended (`ESeq`) symbol. */
@@ -51,12 +51,6 @@ CUDA NI bool is_var_equality(const F& f) {
     && (f.sig() == ZEQ || f.sig() == REQ || f.sig() == EQ || f.sig() == EQUIV)
     && f.seq(0).is(F::LV)
     && f.seq(1).is(F::LV);
-}
-
-template<class Allocator = battery::standard_allocator>
-CUDA NI TFormula<Allocator> make_v_op_z(SymID v, Sig sig, logic_int z, const Allocator& allocator = Allocator()) {
-  using F = TFormula<Allocator>;
-  return F::make_binary(F::make_lvar(std::move(v)), sig, F::make_z(z), allocator);
 }
 
 /** Instantiates the polymorphic comparison `op` (`EQ`, `NEQ`, `LEQ`, `GEQ`, `LT` or `GT`) at the sort of `f`, as given by `f.sort()`:
@@ -278,27 +272,6 @@ CUDA size_t num_tcn_constraints(const F& f)
   }
 }
 
-template <class F>
-CUDA NI std::optional<F> negate(const F& f);
-
-/** not(f1 \/ ... \/ fn) --> not(f1) /\ ... /\ not(fn)
-    not(f1 /\ ... /\ fn) --> not(f1) \/ ... \/ not(fn) */
-template <class F>
-CUDA NI std::optional<F> de_morgan_law(Sig sig_neg, const F& f) {
-  auto seq = f.seq();
-  typename F::Sequence neg_seq(seq.size());
-  for(int i = 0; i < f.seq().size(); ++i) {
-    auto neg_i = negate(seq[i]);
-    if(neg_i.has_value()) {
-      neg_seq[i] = *neg_i;
-    }
-    else {
-      return {};
-    }
-  }
-  return F::make_nary(sig_neg, neg_seq);
-}
-
 /** Negation of a total order comparison over integers, real numbers or of a polymorphic comparison, e.g., `ZLEQ` is negated into `ZGT`. */
 CUDA inline Sig negate_arithmetic_comparison(Sig sig) {
   switch(sig) {
@@ -322,64 +295,6 @@ CUDA inline Sig negate_arithmetic_comparison(Sig sig) {
     case GT: return LEQ;
     default: assert(0); return sig;
   }
-}
-
-template <class F>
-CUDA NI std::optional<F> negate_eq(const F& f) {
-  assert(f.is_binary() && (f.sig() == ZEQ || f.sig() == REQ || f.sig() == EQ));
-  if(f.seq(0).is(F::B)) {
-    auto b = f.seq(0);
-    b.b() = !b.b();
-    return F::make_binary(b, f.sig(), f.seq(1), f.seq().get_allocator());
-  }
-  else if(f.seq(1).is(F::B)) {
-    auto b = f.seq(1);
-    b.b() = !b.b();
-    return F::make_binary(f.seq(0), f.sig(), b, f.seq().get_allocator());
-  }
-  return F::make_nary(negate_arithmetic_comparison(f.sig()), f.seq());
-}
-
-template <class F>
-CUDA NI std::optional<F> negate(const F& f) {
-  if(f.is_true()) {
-    return F::make_false();
-  }
-  else if(f.is_false()) {
-    return F::make_true();
-  }
-  else if(f.is_variable()) {
-    return F::make_unary(NOT, f);
-  }
-  else if(f.is(F::Seq)) {
-    Sig neg_sig;
-    switch(f.sig()) {
-      case NOT: return f.seq(0);
-      case ZEQ:
-      case REQ:
-      case EQ: return negate_eq(f);
-      // Total order predicates can be reversed.
-      case ZNEQ: case ZLEQ: case ZGEQ: case ZLT: case ZGT:
-      case RNEQ: case RLEQ: case RGEQ: case RLT: case RGT:
-      case NEQ: case LEQ: case GEQ: case LT: case GT:
-        neg_sig = negate_arithmetic_comparison(f.sig()); break;
-      // Partial order predicates cannot simply be reversed.
-      case SUBSET:
-      case SUBSETEQ:
-      case SUPSET:
-      case SUPSETEQ:
-      case IN:
-        return F::make_unary(NOT, f);
-      case AND:
-        return de_morgan_law(OR, f);
-      case OR:
-        return de_morgan_law(AND, f);
-      default:
-        return {};
-    }
-    return F::make_nary(neg_sig, f.seq());
-  }
-  return {};
 }
 
 /** True for the integer and real comparisons <=, <, >, >=, =, != */
@@ -455,546 +370,6 @@ CUDA NI inline Sig converse_comparison(Sig sig) {
       break;
   }
   return sig;
-}
-
-namespace impl {
-  template <class F>
-  CUDA bool is_bz(const F& f) {
-    return f.is(F::Z) || f.is(F::B);
-  }
-
-  template <class F>
-  CUDA bool is_binary_bz(const typename F::Sequence& seq) {
-    return seq.size() == 2 && is_bz(seq[0]) && is_bz(seq[1]);
-  }
-
-  template <class F>
-  CUDA bool is_binary_z(const typename F::Sequence& seq) {
-    return seq.size() == 2 && seq[0].is(F::Z) && seq[1].is(F::Z);
-  }
-
-  /** Evaluate the function or predicate `sig` on the sequence of constants `seq`.
-   * It only works on Boolean and integers constants (and integer symbols) for now.
-   */
-  template <class F>
-  CUDA F eval_seq(Sig sig, const typename F::Sequence& seq) {
-    switch(sig) {
-      case AND: {
-        typename F::Sequence residual;
-        for(int i = 0; i < seq.size(); ++i) {
-          if(seq[i].is_false()) {
-            return F::make_false();
-          }
-          else if(!seq[i].is_true()) {
-            residual.push_back(seq[i]);
-          }
-        }
-        if(residual.size() == 0) {
-          return F::make_true();
-        }
-        else if(residual.size() == 1) {
-          return residual[0];
-        }
-        else {
-          return F::make_nary(AND, std::move(residual));
-        }
-      }
-      case OR: {
-        typename F::Sequence residual;
-        for(int i = 0; i < seq.size(); ++i) {
-          if(seq[i].is_true()) {
-            return F::make_true();
-          }
-          else if(!seq[i].is_false()) {
-            residual.push_back(seq[i]);
-          }
-        }
-        if(residual.size() == 0) {
-          return F::make_false();
-        }
-        else if(residual.size() == 1) {
-          return residual[0];
-        }
-        else {
-          return F::make_nary(OR, std::move(residual));
-        }
-      }
-      case IMPLY: {
-        if(is_binary_bz<F>(seq)) {
-          return seq[0].is_false() || seq[1].is_true() ? F::make_true() : F::make_false();
-        }
-        else if(seq.size() == 2) {
-          if(seq[0].is_true()) { return seq[1]; }
-          else if(seq[0].is_false()) { return F::make_true(); }
-          else if(seq[1].is_true()) { return F::make_true(); }
-          else if(seq[1].is_false()) {
-            auto r = negate(seq[0]);
-            if(r.has_value()) {
-              return r.value();
-            }
-          }
-        }
-        break;
-      }
-      case EQUIV: {
-        if(is_binary_bz<F>(seq)) {
-          return (seq[0].is_true() == seq[1].is_true()) ? F::make_true() : F::make_false();
-        }
-        else if(seq.size() == 2) {
-          if(seq[0].is_true()) { return seq[1]; }
-          else if(seq[0].is_false()) { return F::make_unary(NOT, seq[1]); }
-          else if(seq[1].is_true()) { return seq[0]; }
-          else if(seq[1].is_false()) { return F::make_unary(NOT, seq[0]); }
-        }
-        break;
-      }
-      case NOT: {
-        if(seq.size() == 1 && is_bz(seq[0])) {
-          return seq[0].is_true() ? F::make_false() : F::make_true();
-        }
-        if(seq.size() == 1 && seq[0].is_unary() && seq[0].sig() == NOT) {
-          return seq[0].seq(0);
-        }
-        break;
-      }
-      case XOR: {
-        if(is_binary_bz<F>(seq)) {
-          return (seq[0].is_true() != seq[1].is_true()) ? F::make_true() : F::make_false();
-        }
-        break;
-      }
-      case ITE: {
-        if(seq.size() == 3 && is_bz(seq[0])) {
-          return seq[0].is_true() ? seq[1] : seq[2];
-        }
-        break;
-      }
-      case ZEQ:
-      case REQ:
-      case EQ: {
-        if(seq.size() == 2 && seq[0].is_constant() && seq[1].is_constant()) {
-          return seq[0] == seq[1] ? F::make_true() : F::make_false();
-        }
-        // We detect a common pattern for equalities: x + (-y) == 0
-        if(sig == ZEQ && seq.size() == 2 && seq[0].is_binary() &&
-           seq[1].is(F::Z) && seq[1].z() == 0 &&
-           seq[0].sig() == ZADD &&
-           seq[0].seq(1).is_unary() && seq[0].seq(1).sig() == ZNEG && seq[0].seq(1).seq(0).is_variable() &&
-           seq[0].seq(0).is_variable())
-        {
-          return F::make_binary(seq[0].seq(0), ZEQ, seq[0].seq(1).seq(0));
-        }
-        break;
-      }
-      case RNEQ:
-      case NEQ: {
-        if(seq.size() == 2 && seq[0].is_constant() && seq[1].is_constant()) {
-          return seq[0] != seq[1] ? F::make_true() : F::make_false();
-        }
-        break;
-      }
-      case ZNEQ: {
-        if(seq.size() == 2 && seq[0].is_constant() && seq[1].is_constant()) {
-          return seq[0] != seq[1] ? F::make_true() : F::make_false();
-        }
-        // We detect a common pattern for disequalities: x + (-y) != 0
-        if(seq.size() == 2 && seq[0].is_binary() &&
-           seq[1].is(F::Z) && seq[1].z() == 0 &&
-           seq[0].sig() == ZADD &&
-           seq[0].seq(1).is_unary() && seq[0].seq(1).sig() == ZNEG && seq[0].seq(1).seq(0).is_variable() &&
-           seq[0].seq(0).is_variable())
-        {
-          return F::make_binary(seq[0].seq(0), ZNEQ, seq[0].seq(1).seq(0));
-        }
-        // Detect `x + k != k2` where `k` and `k2` are constants. It should be generalized.
-        if(seq.size() == 2 && seq[0].is_binary() &&
-           is_bz(seq[1]) &&
-           seq[0].sig() == ZADD &&
-           is_bz(seq[0].seq(1)))
-        {
-          return F::make_binary(seq[0].seq(0), ZNEQ, F::make_z(seq[1].to_z() - seq[0].seq(1).to_z()));
-        }
-        // k != -x --> -k != x
-        if(seq.size() == 2 && is_bz(seq[0]) && seq[1].is_unary() && seq[1].sig() == ZNEG && seq[1].seq(0).is_variable()) {
-          return F::make_binary(F::make_z(-seq[0].to_z()), ZNEQ, seq[1].seq(0));
-        }
-        // -x != k --> x != -k
-        if(seq.size() == 2 && is_bz(seq[1]) && seq[0].is_unary() && seq[0].sig() == ZNEG && seq[0].seq(0).is_variable()) {
-          return F::make_binary(seq[0].seq(0), ZNEQ, F::make_z(-seq[1].to_z()));
-        }
-        break;
-      }
-      case ZLT: {
-        if(is_binary_z<F>(seq)) {
-          return seq[0].z() < seq[1].z() ? F::make_true() : F::make_false();
-        }
-        break;
-      }
-      case ZLEQ: {
-        if(is_binary_z<F>(seq)) {
-          return seq[0].z() <= seq[1].z() ? F::make_true() : F::make_false();
-        }
-        break;
-      }
-      case ZGT: {
-        if(is_binary_z<F>(seq)) {
-          return seq[0].z() > seq[1].z() ? F::make_true() : F::make_false();
-        }
-        break;
-      }
-      case ZGEQ: {
-        if(is_binary_z<F>(seq)) {
-          return seq[0].z() >= seq[1].z() ? F::make_true() : F::make_false();
-        }
-        break;
-      }
-      case ZMIN: {
-        if(is_binary_z<F>(seq)) {
-          return F::make_z(battery::min(seq[0].z(), seq[1].z()));
-        }
-        break;
-      }
-      case ZMAX: {
-        if(is_binary_z<F>(seq)) {
-          return F::make_z(battery::max(seq[0].z(), seq[1].z()));
-        }
-        break;
-      }
-      case ZNEG: {
-        if(seq.size() == 1 && is_bz(seq[0])) {
-          return F::make_z(-seq[0].to_z());
-        }
-        if(seq.size() == 1 && seq[0].is_unary() && seq[0].sig() == ZNEG) {
-          return seq[0].seq(0);
-        }
-        break;
-      }
-      case ZABS: {
-        if(seq.size() == 1 && is_bz(seq[0])) {
-          return F::make_z(abs(seq[0].to_z()));
-        }
-        break;
-      }
-      case ZADD: {
-        typename F::Sequence residual;
-        logic_int sum = 0;
-        for(int i = 0; i < seq.size(); ++i) {
-          if(is_bz(seq[i])) {
-            sum += seq[i].to_z();
-          }
-          else {
-            residual.push_back(seq[i]);
-          }
-        }
-        if(residual.size() == 0) {
-          return F::make_z(sum);
-        }
-        else {
-          if(sum != 0) {
-            residual.push_back(F::make_z(sum));
-          }
-          if(residual.size() == 1) {
-            return residual[0];
-          }
-          else {
-            return F::make_nary(ZADD, std::move(residual));
-          }
-        }
-      }
-      case ZMUL: {
-        typename F::Sequence residual;
-        logic_int prod = 1;
-        for(int i = 0; i < seq.size(); ++i) {
-          if(is_bz(seq[i])) {
-            prod *= seq[i].to_z();
-          }
-          else {
-            residual.push_back(seq[i]);
-          }
-        }
-        if(residual.size() == 0) {
-          return F::make_z(prod);
-        }
-        else {
-          if(prod == 0) {
-            return F::make_z(0);
-          }
-          else if(prod == -1 && residual.size() > 0) {
-            residual[0] = F::make_unary(ZNEG, std::move(residual[0]));
-          }
-          else if(prod != 1) {
-            residual.push_back(F::make_z(prod));
-          }
-          if(residual.size() == 1) {
-            return residual[0];
-          }
-          else {
-            return F::make_nary(ZMUL, std::move(residual));
-          }
-        }
-      }
-      case ZSUB: {
-        if(is_binary_bz<F>(seq)) {
-          return F::make_z(seq[0].to_z() - seq[1].to_z());
-        }
-        else if(seq.size() == 2 && is_bz(seq[1]) && seq[1].to_z() == 0) {
-          return seq[0];
-        }
-        else if(seq.size() == 2 && is_bz(seq[0]) && seq[0].to_z() == 0) {
-          return F::make_unary(ZNEG, seq[1]);
-        }
-        break;
-      }
-      case ZTDIV:
-      case ZFDIV:
-      case ZCDIV:
-      case ZEDIV: {
-        // A division by zero is undefined: it is not evaluated.
-        if(is_binary_z<F>(seq) && seq[1].z() != 0) {
-          switch(sig) {
-            case ZTDIV: return F::make_z(battery::tdiv(seq[0].z(), seq[1].z()));
-            case ZFDIV: return F::make_z(battery::fdiv(seq[0].z(), seq[1].z()));
-            case ZCDIV: return F::make_z(battery::cdiv(seq[0].z(), seq[1].z()));
-            case ZEDIV: return F::make_z(battery::ediv(seq[0].z(), seq[1].z()));
-            default: assert(0); break;
-          }
-        }
-        else if(seq.size() == 2 && is_bz(seq[0]) && seq[0].to_z() == 0) {
-          return F::make_z(0);
-        }
-        else if(seq.size() == 2 && is_bz(seq[1]) && seq[1].to_z() == 1) {
-          return seq[0];
-        }
-        break;
-      }
-      case ZTMOD: {
-        if(is_binary_z<F>(seq) && seq[1].z() != 0) {
-          return F::make_z(battery::tmod(seq[0].z(), seq[1].z()));
-        }
-        break;
-      }
-      case ZFMOD: {
-        if(is_binary_z<F>(seq) && seq[1].z() != 0) {
-          return F::make_z(battery::fmod(seq[0].z(), seq[1].z()));
-        }
-        break;
-      }
-      case ZCMOD: {
-        if(is_binary_z<F>(seq) && seq[1].z() != 0) {
-          return F::make_z(battery::cmod(seq[0].z(), seq[1].z()));
-        }
-        break;
-      }
-      case ZEMOD: {
-        if(is_binary_z<F>(seq) && seq[1].z() != 0) {
-          return F::make_z(battery::emod(seq[0].z(), seq[1].z()));
-        }
-        break;
-      }
-      case ZPOW: {
-        if(is_binary_bz<F>(seq)) {
-          return F::make_z(battery::ipow(seq[0].to_z(), seq[1].to_z()));
-        }
-        else if(seq.size() == 2 && is_bz(seq[1]) && seq[1].to_z() == 0) {
-          return F::make_z(1);
-        }
-        break;
-      }
-      case BOOL2INT: {
-        if(seq.size() == 1 && is_bz(seq[0])) {
-          return F::make_z(seq[0].to_z() != 0 ? 1 : 0);
-        }
-        break;
-      }
-      case INT2BOOL: {
-        if(seq.size() == 1 && is_bz(seq[0])) {
-          return F::make_bool(seq[0].to_z() != 0);
-        }
-        break;
-      }
-      case IN: {
-        if(seq.size() == 2 && is_bz(seq[0]) && seq[1].is(F::S)) {
-          const auto& set = seq[1].s();
-          logic_int left = seq[0].to_z();
-          for(int i = 0; i < set.size(); ++i) {
-            const auto& lb = battery::get<0>(set[i]);
-            const auto& ub = battery::get<1>(set[i]);
-            if(is_bz(lb) && is_bz(ub) && left >= lb.to_z() && left <= ub.to_z()) {
-              return F::make_true();
-            }
-          }
-          return F::make_false();
-        }
-        else if(seq.size() == 2 && seq[1].is(F::S) && seq[1].s().size() == 0) {
-          return F::make_false();
-        }
-        break;
-      }
-    }
-    return F::make_nary(sig, seq);
-  }
-}
-
-template <class F>
-CUDA NI F eval(const F& f) {
-  switch(f.index()) {
-    case F::Z: return f;
-    case F::R: return f;
-    case F::S: return f;
-    case F::B: return f;
-    case F::E: return f;
-    case F::LV: return f;
-    case F::Seq: {
-      const auto& seq = f.seq();
-      typename F::Sequence evaluated_seq(seq.get_allocator());
-      for(int i = 0; i < seq.size(); ++i) {
-        evaluated_seq.push_back(eval(seq[i]));
-      }
-      return impl::eval_seq<F>(f.sig(), evaluated_seq);
-    }
-    case F::ESeq: {
-      auto eseq = f.eseq();
-      typename F::Sequence evaluated_eseq(eseq.get_allocator());
-      for(int i = 0; i < eseq.size(); ++i) {
-        evaluated_eseq.push_back(eval(eseq[i]));
-      }
-      return F::make_nary(f.esig(), std::move(evaluated_eseq));
-    }
-    default: assert(false); return f;
-  }
-}
-
-/** We do simple transformation on the formula to obtain a sort of normal form such that:
- * 1. For all c <op> t, where `c` is a constant and `t` a term, we transform it into t <converse-op> c, whenever <op> has a converse.
- * 2. For all t <op> v, where `v` is a variable and `t` a term (not a variable or constant), we transform it into v <converse-op> t, whenever <op> has a converse.
- * 3. Try to push NOT inside the formula (see `negate`).
- * 4. Transform `not x` into `x = 0`.
- * 5. Transform `x in {v}` into `x = v`.
- *
- * This avoids to repeat the same transformation in different abstract domains.
- *
- * To avoid traversing several times the formula, `normalize` also collect "extra logical" formulas (extended sequence and MINIMIZE/MAXIMIZE predicates).
-*/
-template <class F, class Alloc = battery::standard_allocator>
-CUDA NI F normalize(const F& f, battery::vector<F, Alloc>& extra) {
-  switch(f.index()) {
-    case F::Z:
-    case F::R:
-    case F::S:
-    case F::B:
-    case F::E:
-    case F::LV: {
-      return f;
-    }
-    case F::ESeq: {
-      extra.push_back(f);
-      return f;
-    }
-    case F::Seq: {
-      if(f.sig() == MINIMIZE || f.sig() == MAXIMIZE) {
-        extra.push_back(f);
-      }
-      if(f.sig() == NOT) {
-        assert(f.seq().size() == 1);
-        if(f.seq(0).is_variable()) {
-          return F::make_binary(f.seq(0), ZEQ, F::make_z(0));
-        }
-        F fi = normalize(f.seq(0));
-        auto not_f = negate(fi);
-        if(not_f.has_value() && *not_f != f) {
-          return normalize(*not_f);
-        }
-        else {
-          return F::make_unary(NOT, std::move(fi));
-        }
-      }
-      if(f.is_binary() && is_comparison(f) && f.seq(0).is_constant()) {
-        return F::make_binary(
-          normalize(f.seq(1)), converse_comparison(f.sig()), f.seq(0),
-          f.seq().get_allocator());
-      }
-      else if(f.is_binary() && is_comparison(f) && !f.seq(0).is_variable() && f.seq(1).is_variable()) {
-        return F::make_binary(
-          f.seq(1), converse_comparison(f.sig()), normalize(f.seq(0)),
-          f.seq().get_allocator());
-      }
-      /** x in {v} --> x = v */
-      else if(f.is_binary() && f.sig() == IN && f.seq(1).is(F::S) && f.seq(1).s().size() == 1 && battery::get<0>(f.seq(1).s()[0]) == battery::get<1>(f.seq(1).s()[0])) {
-        return F::make_binary(f.seq(0), instantiate_op(EQ, battery::get<0>(f.seq(1).s()[0])), battery::get<0>(f.seq(1).s()[0]));
-      }
-      else {
-        typename F::Sequence normalized_seq(f.seq().get_allocator());
-        for(int i = 0; i < f.seq().size(); ++i) {
-          normalized_seq.push_back(f.sig() == AND ? normalize(f.seq(i), extra) : normalize(f.seq(i)));
-        }
-        return F::make_nary(f.sig(), std::move(normalized_seq), true);
-      }
-    }
-    default: assert(false); return f;
-  }
-}
-
-template <class F>
-CUDA NI F normalize(const F& f) {
-  battery::vector<F, battery::standard_allocator> extra;
-  return normalize(f, extra);
-}
-
-namespace impl {
-/** Given an interval occuring in a set (LogicSet), we decompose it as a formula. */
-template <class F>
-CUDA F itv_to_formula(const F& f, const battery::tuple<F, F>& itv, const typename F::allocator_type& alloc = typename F::allocator_type()) {
-  const auto& [l, u] = itv;
-  if(l == u) {
-    return F::make_binary(f, instantiate_op(EQ, l), l, alloc);
-  }
-  else {
-    // An interval of sets is an interval of the inclusion order.
-    Sig geq_sig = l.is(F::S) ? SUPSETEQ : instantiate_op(GEQ, l);
-    Sig leq_sig = l.is(F::S) ? SUBSETEQ : instantiate_op(LEQ, l);
-    return
-      F::make_binary(
-        F::make_binary(f, geq_sig, l, alloc),
-        AND,
-        F::make_binary(f, leq_sig, u, alloc),
-        alloc);
-  }
-}
-}
-
-/** Given a constraint of the form `t in S` where S is a set of intervals {[l1,u1],..,[lN,uN]}, create a disjunction where each term represents interval. */
-template <class F>
-CUDA F decompose_in_constraint(const F& f, const typename F::allocator_type& alloc = typename F::allocator_type()) {
-  if(f.is_binary() && f.sig() == IN && f.seq(1).is(F::S)) {
-    const auto& set = f.seq(1).s();
-    if(set.size() == 1) {
-      return impl::itv_to_formula(f.seq(0), set[0], alloc);
-    }
-    else {
-      typename F::Sequence disjunction(alloc);
-      disjunction.reserve(set.size());
-      for(size_t i = 0; i < set.size(); ++i) {
-        disjunction.push_back(impl::itv_to_formula(f.seq(0), set[i], alloc));
-      }
-      return F::make_nary(OR, std::move(disjunction));
-    }
-  }
-  return f;
-}
-
-// Decompose `t != u` into a disjunction `t < u \/ t > u` (for integer, real and polymorphic disequalities).
-template <class F>
-CUDA F decompose_arith_neq_constraint(const F& f, const typename F::allocator_type& alloc = typename F::allocator_type()) {
-  if(f.is_binary() && (f.sig() == ZNEQ || f.sig() == RNEQ || f.sig() == NEQ)) {
-    Sig lt = f.sig() == ZNEQ ? ZLT : (f.sig() == RNEQ ? RLT : LT);
-    Sig gt = f.sig() == ZNEQ ? ZGT : (f.sig() == RNEQ ? RGT : GT);
-    return F::make_binary(
-      F::make_binary(f.seq(0), lt, f.seq(1), alloc),
-      OR,
-      F::make_binary(f.seq(0), gt, f.seq(1), alloc),
-      alloc);
-  }
-  return f;
 }
 
 template <class F>
@@ -1123,7 +498,7 @@ FormulaStatistics analyze_formula(const F& f) {
 
 
 /* --- Construction on a `FormulaArena` ---
- * The following functions build their result in a `FormulaArena`, and give the same results as their `TFormula` counterparts above.
+ * The following functions build their result in a `FormulaArena`.
  * A node is rebuilt only when one of its children changed or a simplification applies: on a formula already simplified, they allocate nothing.
  * The stages `eval(arena)` and `normalize(arena, extra)` rewrite the roots of the arena in place (see `FormulaArena`). */
 
@@ -1289,7 +664,8 @@ std::optional<Ref> negate(FormulaArena<Alloc>& arena, Ref f) {
 }
 
 namespace impl {
-  /** Evaluate the built-in symbol `sig` on its (evaluated) children `cs` (see `eval_seq` on `TFormula`). `original` is the node `sig(cs)` if it already exists. */
+  /** Evaluate the built-in symbol `sig` on its (evaluated) children `cs`: constant folding and the simplifications with neutral and absorbing elements.
+   * `original` is the node `sig(cs)` if it already exists. */
   template <class Alloc>
   Ref eval_seq(FormulaArena<Alloc>& arena, Sig sig, const battery::vector<Ref, Alloc>& csv, std::optional<Ref> original) {
     battery::span<const Ref> seq(csv.data(), csv.size());
@@ -1505,7 +881,7 @@ namespace impl {
   }
 }
 
-/** Syntactic simplification of `f` (see `eval` on `TFormula`). */
+/** Syntactic simplification of `f`, bottom-up: each application of a built-in symbol is evaluated on its simplified children (see `impl::eval_seq`). */
 template <class Alloc>
 Ref eval(FormulaArena<Alloc>& arena, Ref f) {
   if(!arena.is_app(f)) {
@@ -1560,7 +936,16 @@ void eval(FormulaArena<Alloc>& arena) {
   impl::set_roots_simplified(arena, rs);
 }
 
-/** Normal form of `f` (see `normalize` on `TFormula`). The extra-logical formulas (extended symbols, `MINIMIZE`, `MAXIMIZE`) met at the top of the conjunctions are added to `extra`. */
+/** We do simple transformations on the formula to obtain a sort of normal form such that:
+ * 1. For all c <op> t, where `c` is a constant and `t` a term, we transform it into t <converse-op> c, whenever <op> has a converse.
+ * 2. For all t <op> v, where `v` is a variable and `t` a term (not a variable or constant), we transform it into v <converse-op> t, whenever <op> has a converse.
+ * 3. Try to push NOT inside the formula (see `negate`).
+ * 4. Transform `not x` into `x = 0`.
+ * 5. Transform `x in {v}` into `x = v`.
+ *
+ * This avoids to repeat the same transformation in different abstract domains.
+ *
+ * To avoid traversing several times the formula, `normalize` also collects the "extra logical" formulas (extended symbols, `MINIMIZE`, `MAXIMIZE`) met at the top of the conjunctions, in `extra`. */
 template <class Alloc, class Alloc2>
 Ref normalize(FormulaArena<Alloc>& arena, Ref f, battery::vector<Ref, Alloc2>& extra, bool collect = true) {
   if(!arena.is_app(f)) {
@@ -1647,7 +1032,7 @@ namespace impl {
   }
 }
 
-/** `t in {[l1..u1], ..., [lN..uN]}` as a disjunction of interval constraints (see `decompose_in_constraint` on `TFormula`). */
+/** `t in {[l1..u1], ..., [lN..uN]}` as a disjunction of interval constraints, e.g., `t >= l1 /\ t <= u1` (`t = l1` if `l1 = u1`; the inclusion order for an interval of sets). */
 template <class Alloc>
 Ref decompose_in_constraint(FormulaArena<Alloc>& arena, Ref f) {
   if(impl::is_app_n(arena, f, IN, 2) && arena.is_set(arena.child(f, 1))) {
@@ -1667,7 +1052,7 @@ Ref decompose_in_constraint(FormulaArena<Alloc>& arena, Ref f) {
   return f;
 }
 
-/** `t != u` as `t < u \/ t > u` (see `decompose_arith_neq_constraint` on `TFormula`). */
+/** `t != u` as `t < u \/ t > u` (for integer, real and polymorphic disequalities). */
 template <class Alloc>
 Ref decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Ref f) {
   if(arena.is_app(f) && is_builtin(arena.op(f)) && arena.arity(f) == 2) {
@@ -1686,24 +1071,14 @@ Ref decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Ref f) {
 }
 
 
-/* --- Building a formula of the same representation as another one (for the migration from `TFormula`) ---
+/* --- Building a formula from terms ---
  * A `Term` is read-only: the new formula is built in a `scratch` arena owned by the caller. */
-
-template <class A, class E>
-TFormula<A, E> make_binary_like(const TFormula<A, E>& lhs, Sig sig, const TFormula<A, E>& rhs, FormulaArena<A>&) {
-  return TFormula<A, E>::make_binary(lhs, sig, rhs);
-}
 
 template <class A>
 Term<A> make_binary_like(const Term<A>& lhs, Sig sig, const Term<A>& rhs, FormulaArena<A>& scratch) {
   Ref l = copy_into(lhs, scratch);
   Ref r = copy_into(rhs, scratch);
   return Term<A>(scratch, scratch.make(sig, {l, r}));
-}
-
-template <class A, class E>
-std::optional<TFormula<A, E>> negate_like(const TFormula<A, E>& f, FormulaArena<A>&) {
-  return negate(f);
 }
 
 template <class A>

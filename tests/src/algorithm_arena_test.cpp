@@ -10,10 +10,6 @@ using namespace lala;
 using namespace lala::testing;
 using namespace battery;
 
-using F = TFormula<standard_allocator>;
-using S = Sort<standard_allocator>;
-using Arena = FormulaArena<standard_allocator>;
-using T = Term<standard_allocator>;
 
 namespace {
   /** Formulas built in an arena, without flattening (to see what the algorithms do). */
@@ -94,12 +90,10 @@ TEST(ArenaEval, Arithmetic) {
   EXPECT_TRUE(B.same(eval(B.a, B.op(ZPOW, {B.k(2), B.k(10)})), B.k(1024)));
   EXPECT_TRUE(B.same(eval(B.a, B.op(BOOL2INT, {B.t})), B.k(1)));
   EXPECT_TRUE(B.same(eval(B.a, B.op(INT2BOOL, {B.k(0)})), B.f));
-  // A division or a modulo by zero is undefined: it is not evaluated (on both representations).
+  // A division or a modulo by zero is undefined: it is not evaluated.
   for(Sig sig : {ZTDIV, ZFDIV, ZCDIV, ZEDIV, ZTMOD, ZFMOD, ZCMOD, ZEMOD}) {
     Ref d = B.op(sig, {B.k(3), B.k(0)});
     EXPECT_EQ(eval(B.a, d), d);
-    F fd = F::make_binary(F::make_z(3), sig, F::make_z(0));
-    EXPECT_EQ(eval(fd), fd);
   }
   // Results that do not fit in a reference.
   EXPECT_EQ(B.a.int_value(eval(B.a, B.op(ZMUL, {B.k(1 << 20), B.k(1 << 20)}))), logic_int(1) << 40);
@@ -128,7 +122,7 @@ TEST(ArenaEval, UnchangedFormulasAreNotCopied) {
   size_t bytes = B.a.bytes();
   EXPECT_EQ(eval(B.a, f), f);
   EXPECT_EQ(B.a.bytes(), bytes);
-  // A nested conjunction is merged (as `TFormula::make_nary`), hence rebuilt.
+  // A nested conjunction is merged, hence rebuilt.
   Ref g = B.op(AND, {B.b, B.op(AND, {B.op(ZLEQ, {B.x, B.k(3)}), B.op(ZGEQ, {B.x, B.k(0)})})});
   Ref eg = eval(B.a, g);
   EXPECT_EQ(B.a.arity(eg), 3);
@@ -229,56 +223,15 @@ TEST(ArenaDecompose, Rules) {
   EXPECT_TRUE(B.same(make_v_op_z(B.a, SymID("x"), ZLEQ, 4), B.op(ZLEQ, {B.x, B.k(4)})));
 }
 
-/* --- Same results as the `TFormula` algorithms (differential tests, removed with `TFormula`) --- */
-
-TEST(ArenaAlgorithms, SameAsTFormula) {
-  RandomFormulas gen(42);
-  for(int i = 0; i < 1000; ++i) {
-    F f = gen.bool_term(4);
-    Arena a;
-    Ref r = from_tformula(f, a);
-    EXPECT_EQ(to_tformula(a, eval(a, r)), eval(f)) << "eval";
-    auto nt = negate(f);
-    auto na = negate(a, r);
-    ASSERT_EQ(nt.has_value(), na.has_value());
-    if(nt.has_value()) {
-      EXPECT_EQ(to_tformula(a, *na), *nt) << "negate";
-    }
-    battery::vector<F> extra_t;
-    battery::vector<Ref> extra_a;
-    EXPECT_EQ(to_tformula(a, normalize(a, r, extra_a)), normalize(f, extra_t)) << "normalize";
-    EXPECT_EQ(extra_a.size(), extra_t.size());
-    EXPECT_EQ(to_tformula(a, decompose_in_constraint(a, r)), decompose_in_constraint(f));
-    EXPECT_EQ(to_tformula(a, decompose_arith_neq_constraint(a, r)), decompose_arith_neq_constraint(f));
-  }
-}
-
-TEST(ArenaAlgorithms, StageSameAsTFormula) {
-  RandomFormulas gen(7);
-  for(int i = 0; i < 300; ++i) {
-    F::Sequence seq;
-    for(int j = 0; j < 4; ++j) {
-      seq.push_back(gen.bool_term(3));
-    }
-    F f = F::make_nary(AND, std::move(seq));
-    Arena a;
-    roots_from_tformula(f, a);
-    eval(a);
-    F e = eval(f);
-    if(e.is(F::Seq) && e.sig() == AND && e.seq().size() == 1) { e = e.seq(0); }
-    EXPECT_EQ(to_tformula(a), e);
-  }
-}
-
 /* --- The transformations preserve the meaning of the formulas --- */
 
 TEST(ArenaAlgorithms, SameMeaning) {
   auto assignments = small_assignments();
   RandomFormulas gen(2026);
   for(int i = 0; i < 300; ++i) {
-    F f = gen.bool_term(4);
+    T f = gen.bool_term(4);
     Arena a;
-    Ref r = from_tformula(f, a);
+    Ref r = copy_into(f, a);
     T tf(a, r);
     Ref e = eval(a, r);
     EXPECT_TRUE(same_meaning(tf, T(a, e), assignments)) << "eval";
@@ -292,8 +245,8 @@ TEST(ArenaAlgorithms, SameMeaning) {
     EXPECT_TRUE(same_meaning(tf, T(a, decompose_in_constraint(a, r)), assignments)) << "decompose_in";
     EXPECT_TRUE(same_meaning(tf, T(a, decompose_arith_neq_constraint(a, r)), assignments)) << "decompose_neq";
     // The integer terms keep their value.
-    F g = gen.int_term(3);
-    Ref rg = from_tformula(g, a);
+    T g = gen.int_term(3);
+    Ref rg = copy_into(g, a);
     EXPECT_TRUE(same_meaning(T(a, rg), T(a, eval(a, rg)), assignments, false)) << "eval of an integer term";
   }
 }

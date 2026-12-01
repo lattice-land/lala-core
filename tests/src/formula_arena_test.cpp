@@ -5,14 +5,26 @@
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
 #include "lala/logic/formula_arena.hpp"
+#include "builders.hpp"
 
 using namespace lala;
+using namespace lala::testing;
 using namespace battery;
 
-using F = TFormula<standard_allocator>;
-using S = Sort<standard_allocator>;
-using Arena = FormulaArena<standard_allocator>;
-using T = Term<standard_allocator>;
+namespace {
+  /** `a` and `b` have the same roots (structurally). */
+  ::testing::AssertionResult same_roots(const Arena& a, const Arena& b) {
+    if(a.roots().size() != b.roots().size()) {
+      return ::testing::AssertionFailure() << a.roots().size() << " roots instead of " << b.roots().size();
+    }
+    for(size_t i = 0; i < a.roots().size(); ++i) {
+      if(!a.equal(a.roots()[i], b, b.roots()[i])) {
+        return ::testing::AssertionFailure() << "root " << i << " differs";
+      }
+    }
+    return ::testing::AssertionSuccess();
+  }
+}
 
 /* --- Ref --- */
 
@@ -211,7 +223,6 @@ TEST(FormulaArena, InPlaceEdits) {
 TEST(FormulaArena, Roots) {
   Arena a;
   EXPECT_TRUE(a.roots().empty());
-  EXPECT_EQ(to_tformula(a), F::make_true());
   Ref x = Ref::var(SymID("ro_x"));
   Ref c1 = a.make(ZLEQ, {x, a.make_int(1)});
   Ref c2 = a.make(ZGEQ, {x, a.make_int(0)});
@@ -276,17 +287,17 @@ TEST(FormulaArena, Compact) {
   a.push_root(c2);
   a.push_root(a.make_exists(SymID("cp_x"), S(S::Int)));
   a.push_root(a.make_set({a.make_int(1), a.make_int(2)}));
-  F before = to_tformula(a);
+  Arena before = a;
   size_t bytes_before = a.bytes();
   a.compact();
   EXPECT_LT(a.bytes(), bytes_before);
-  EXPECT_EQ(to_tformula(a), before);
+  EXPECT_TRUE(same_roots(a, before));
   // The shared node is still shared.
   EXPECT_EQ(a.child(a.roots()[0], 0), a.child(a.roots()[1], 0));
   // 2 + 2 + 2 (shared) app nodes of 16 bytes, a big integer (16), a real (24), an existential (8) and a set of one interval (16).
   EXPECT_EQ(a.bytes(), 3 * 16 + 16 + 24 + 8 + 16);
   a.compact(); // Idempotent.
-  EXPECT_EQ(to_tformula(a), before);
+  EXPECT_TRUE(same_roots(a, before));
 }
 
 TEST(FormulaArena, ShrinkToFit) {
@@ -298,125 +309,128 @@ TEST(FormulaArena, ShrinkToFit) {
   EXPECT_EQ(a.capacity_bytes(), a.bytes());
 }
 
-/* --- Conversions and terms --- */
+/* --- Terms --- */
 
 namespace {
-  F var(const char* name) { return F::make_lvar(SymID(name)); }
-
   /** A formula with every kind of term. */
-  F all_kinds_formula() {
-    F::Sequence seq;
-    seq.push_back(F::make_exists(SymID("ak_x"), S(S::Int)));
-    seq.push_back(F::make_exists(SymID("ak_s"), S(S::Set, S(S::Int))));
-    seq.push_back(F::make_binary(var("ak_x"), ZLEQ, F::make_z(Ref::MAX_INT)));
-    seq.push_back(F::make_binary(var("ak_x"), ZGEQ, F::make_z(logic_int(Ref::MIN_INT) - 1)));
-    seq.push_back(F::make_binary(var("ak_x"), IN, F::make_set(logic_set<F>({
-      battery::make_tuple(F::make_z(1), F::make_z(3)), battery::make_tuple(F::make_z(7), F::make_z(7))}))));
-    seq.push_back(F::make_binary(F::make_unary(INT2REAL, var("ak_x")), RLEQ, F::make_real(1.25, 1.5)));
-    seq.push_back(F::make_binary(var("ak_b"), EQUIV, F::make_binary(F::make_bool(true), OR, F::make_unary(NOT, var("ak_c")))));
-    seq.push_back(F::make_nary(ZADD, F::Sequence({var("ak_x"), F::make_z(-5), F::make_binary(var("ak_x"), ZMUL, var("ak_y"))}), false));
-    seq.push_back(F::make_nary("search", F::Sequence({F::make_nary("input_order", F::Sequence()), F::make_nary("indomain_min", F::Sequence()), var("ak_x")})));
-    seq.push_back(F::make_unary(MINIMIZE, var("ak_x")));
-    seq.push_back(F::make_binary(var("ak_s"), SUBSETEQ, F::make_set(logic_set<F>())));
-    return F::make_nary(AND, std::move(seq), false);
-  }
-
-  /** The accessors of `t` and `f` agree, recursively. */
-  void expect_same(const T& t, const F& f) {
-    ASSERT_EQ(t.index(), f.index());
-    EXPECT_EQ(t.is_true(), f.is_true());
-    EXPECT_EQ(t.is_false(), f.is_false());
-    EXPECT_EQ(t.is_constant(), f.is_constant());
-    EXPECT_EQ(t.is_variable(), f.is_variable());
-    EXPECT_EQ(t.is_unary(), f.is_unary());
-    EXPECT_EQ(t.is_binary(), f.is_binary());
-    switch(f.index()) {
-      case F::B: EXPECT_EQ(t.b(), f.b()); break;
-      case F::Z: EXPECT_EQ(t.z(), f.z()); EXPECT_EQ(t.to_z(), f.to_z()); break;
-      case F::R: EXPECT_EQ(t.r(), f.r()); break;
-      case F::LV: EXPECT_EQ(t.lv(), f.lv()); break;
-      case F::E: {
-        EXPECT_EQ(battery::get<0>(t.exists()), battery::get<0>(f.exists()));
-        EXPECT_TRUE(battery::get<1>(t.exists()) == battery::get<1>(f.exists()));
-        break;
-      }
-      case F::S: {
-        ASSERT_EQ(t.s().size(), f.s().size());
-        for(int i = 0; i < f.s().size(); ++i) {
-          expect_same(battery::get<0>(t.s()[i]), battery::get<0>(f.s()[i]));
-          expect_same(battery::get<1>(t.s()[i]), battery::get<1>(f.s()[i]));
-        }
-        break;
-      }
-      case F::Seq: {
-        EXPECT_EQ(t.sig(), f.sig());
-        EXPECT_EQ(t.is_logical(), f.is_logical());
-        EXPECT_EQ(t.is_predicate(), f.is_predicate());
-        EXPECT_EQ(t.is_comparison(), f.is_comparison());
-        ASSERT_EQ(t.seq().size(), f.seq().size());
-        for(int i = 0; i < f.seq().size(); ++i) {
-          expect_same(t.seq(i), f.seq(i));
-          expect_same(t.seq()[i], f.seq(i));
-        }
-        break;
-      }
-      case F::ESeq: {
-        EXPECT_EQ(t.esig().str(), std::string(f.esig().data()));
-        ASSERT_EQ(t.eseq().size(), f.eseq().size());
-        for(int i = 0; i < f.eseq().size(); ++i) {
-          expect_same(t.eseq(i), f.eseq(i));
-        }
-        break;
-      }
-    }
+  T all_kinds_formula() {
+    return app(AND, {
+      exists("ak_x", S::Int),
+      exists(SymID("ak_s"), S(S::Set, S(S::Int))),
+      binary(var("ak_x"), ZLEQ, z(Ref::MAX_INT)),
+      binary(var("ak_x"), ZGEQ, z(logic_int(Ref::MIN_INT) - 1)),
+      binary(var("ak_x"), IN, set_of({z(1), z(3), z(7), z(7)})),
+      binary(unary(INT2REAL, var("ak_x")), RLEQ, real(1.25, 1.5)),
+      binary(var("ak_b"), EQUIV, binary(boolean(true), OR, unary(NOT, var("ak_c")))),
+      app(ZADD, {var("ak_x"), z(-5), binary(var("ak_x"), ZMUL, var("ak_y"))}, false),
+      app("search", {app("input_order", {}), app("indomain_min", {}), var("ak_x")}),
+      unary(MINIMIZE, var("ak_x")),
+      binary(var("ak_s"), SUBSETEQ, empty_set())
+    }, false);
   }
 }
 
-TEST(FormulaArena, RoundTripFromTFormula) {
-  F f = all_kinds_formula();
-  Arena a;
-  Ref r = from_tformula(f, a);
-  EXPECT_EQ(to_tformula(a, r), f);
-  roots_from_tformula(f, a);
-  EXPECT_EQ(a.roots().size(), f.seq().size());
-  EXPECT_EQ(to_tformula(a), f);
-  // A formula which is not a conjunction is a single root.
-  F g = F::make_binary(var("ak_x"), ZLEQ, F::make_z(3));
-  Arena b;
-  roots_from_tformula(g, b);
-  EXPECT_EQ(b.roots().size(), 1);
-  EXPECT_EQ(to_tformula(b), g);
-}
-
-TEST(FormulaArena, TermAgreesWithTFormula) {
-  F f = all_kinds_formula();
-  Arena a;
-  Ref r = from_tformula(f, a);
-  expect_same(T(a, r), f);
+TEST(Term, Accessors) {
+  T f = all_kinds_formula();
+  ASSERT_TRUE(f.is(T::Seq));
+  EXPECT_EQ(f.sig(), AND);
+  EXPECT_TRUE(f.is_logical());
+  ASSERT_EQ(f.arity(), 11);
+  ASSERT_EQ(f.seq().size(), 11);
+  // Existentials.
+  T ex = f.seq(0);
+  ASSERT_TRUE(ex.is(T::E));
+  EXPECT_EQ(battery::get<0>(ex.exists()), SymID("ak_x"));
+  EXPECT_TRUE(battery::get<1>(ex.exists()).is_int());
+  EXPECT_TRUE(*f.seq(1).sort() == S(S::Set, S(S::Int)));
+  // Comparison with a variable and an inline integer.
+  T le = f.seq(2);
+  EXPECT_TRUE(le.is_binary());
+  EXPECT_FALSE(le.is_unary());
+  EXPECT_TRUE(le.is_comparison());
+  EXPECT_TRUE(le.is_predicate());
+  EXPECT_FALSE(le.is_logical());
+  EXPECT_TRUE(le.seq(0).is_variable());
+  EXPECT_EQ(le.seq(0).lv(), SymID("ak_x"));
+  ASSERT_TRUE(le.seq(1).is(T::Z));
+  EXPECT_EQ(le.seq(1).z(), Ref::MAX_INT);
+  EXPECT_EQ(le.seq(1).to_z(), Ref::MAX_INT);
+  EXPECT_TRUE(le.seq(1).is_constant());
+  // A big integer.
+  EXPECT_EQ(f.seq(3).seq(1).z(), logic_int(Ref::MIN_INT) - 1);
+  // A set of intervals.
+  T set = f.seq(4).seq(1);
+  ASSERT_TRUE(set.is(T::S));
+  ASSERT_EQ(set.s().size(), 2);
+  EXPECT_EQ(battery::get<0>(set.s()[0]).z(), 1);
+  EXPECT_EQ(battery::get<1>(set.s()[0]).z(), 3);
+  EXPECT_EQ(battery::get<0>(set.s()[1]).z(), 7);
+  EXPECT_TRUE(set.is_constant());
+  // A conversion and a real number.
+  T rle = f.seq(5);
+  EXPECT_TRUE(rle.seq(0).is_unary());
+  EXPECT_EQ(rle.seq(0).sig(), INT2REAL);
+  ASSERT_TRUE(rle.seq(1).is(T::R));
+  EXPECT_EQ(battery::get<0>(rle.seq(1).r()), 1.25);
+  EXPECT_EQ(battery::get<1>(rle.seq(1).r()), 1.5);
+  // Booleans and logical connectors.
+  T eqv = f.seq(6);
+  ASSERT_TRUE(eqv.seq(1).seq(0).is(T::B));
+  EXPECT_TRUE(eqv.seq(1).seq(0).b());
+  EXPECT_TRUE(eqv.seq(1).seq(0).is_true());
+  EXPECT_FALSE(eqv.seq(1).seq(0).is_false());
+  EXPECT_EQ(eqv.seq(1).seq(1).sig(), NOT);
+  EXPECT_TRUE(eqv.seq(1).is_logical());
+  // An n-ary application.
+  T add = f.seq(7);
+  ASSERT_EQ(add.arity(), 3);
+  EXPECT_EQ(add.seq()[1].z(), -5);
+  EXPECT_EQ(add.seq(2).sig(), ZMUL);
+  // Extended symbols.
+  T search = f.seq(8);
+  ASSERT_TRUE(search.is(T::ESeq));
+  EXPECT_FALSE(search.is_builtin());
+  EXPECT_EQ(search.esig().str(), "search");
+  ASSERT_EQ(search.eseq().size(), 3);
+  EXPECT_TRUE(search.eseq(0).is(T::ESeq));
+  EXPECT_EQ(search.eseq(0).arity(), 0);
+  EXPECT_TRUE(search.eseq(2).is_variable());
+  // Unary predicate and the empty set.
+  EXPECT_TRUE(f.seq(9).is_unary());
+  EXPECT_EQ(f.seq(9).sig(), MINIMIZE);
+  ASSERT_TRUE(f.seq(10).seq(1).is(T::S));
+  EXPECT_EQ(f.seq(10).seq(1).s().size(), 0);
 }
 
 TEST(FormulaArena, StructuralEquality) {
-  F f = all_kinds_formula();
+  T f = all_kinds_formula();
   Arena a, b;
-  Ref ra = from_tformula(f, a);
+  Ref ra = copy_into(f, a);
   b.make(ZADD, {Ref::var(SymID("eq_garbage")), Ref::small_int(1)}); // Different offsets in `b`.
-  Ref rb = from_tformula(f, b);
+  Ref rb = copy_into(f, b);
   EXPECT_TRUE(a.equal(ra, b, rb));
   EXPECT_TRUE(T(a, ra) == T(b, rb));
-  Ref other = from_tformula(F::make_binary(var("ak_x"), ZLEQ, F::make_z(3)), b);
+  Ref other = copy_into(binary(var("ak_x"), ZLEQ, z(3)), b);
   EXPECT_FALSE(a.equal(ra, b, other));
   EXPECT_TRUE(T(a, ra) != T(b, other));
 }
 
-TEST(FormulaArena, PrintsAsTFormula) {
-  F f = all_kinds_formula();
-  Arena a;
-  Ref r = from_tformula(f, a);
-  testing::internal::CaptureStdout();
-  f.print();
-  std::string expected = testing::internal::GetCapturedStdout();
-  testing::internal::CaptureStdout();
-  a.print(r, true);
-  std::string actual = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(actual, expected);
+/** The printing of formulas (it was the one of `TFormula`). */
+TEST(FormulaArena, Print) {
+  T f = all_kinds_formula();
+  ::testing::internal::CaptureStdout();
+  f.arena().print(f.ref(), true);
+  std::string actual = ::testing::internal::GetCapturedStdout();
+  EXPECT_EQ(actual,
+    "% (var ak_x:Z ∧ \n"
+    "% var ak_s:S(Z) ∧ \n"
+    "% (ak_x ≤ 536870911) ∧ \n"
+    "% (ak_x ≥ -536870913) ∧ \n"
+    "% (ak_x ∈ {[1..3], 7}) ∧ \n"
+    "% (int2real(ak_x) ≤. [1.25000000000000000000000000000000000000000000000000..1.50000000000000000000000000000000000000000000000000]) ∧ \n"
+    "% (ak_b ⇔ (true ∨ ¬(ak_c))) ∧ \n"
+    "% (ak_x + -5 + (ak_x * ak_y)) ∧ \n"
+    "% search(input_order, indomain_min, ak_x) ∧ \n"
+    "% minimize(ak_x) ∧ \n"
+    "% (ak_s ⊆ {}))");
 }

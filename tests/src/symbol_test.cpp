@@ -4,12 +4,11 @@
 #include <string>
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
+#include "builders.hpp"
 
 using namespace lala;
+using namespace lala::testing;
 using namespace battery;
-
-using F = TFormula<standard_allocator>;
-using S = Sort<standard_allocator>;
 
 TEST(SymID, Interning) {
   SymID x("symbol_test_x");
@@ -57,10 +56,10 @@ TEST(SymID, NamesAreStable) {
 
 TEST(SymID, FormulasAndEnvironments) {
   // Formulas built separately share the symbols of their variables.
-  auto f1 = F::make_binary(F::make_lvar(SymID("symbol_test_v")), ZLEQ, F::make_z(1));
-  auto f2 = F::make_binary(F::make_lvar(SymID(std::string("symbol_test_v"))), ZLEQ, F::make_z(1));
-  EXPECT_EQ(f1, f2);
-  EXPECT_NE(f1, F::make_binary(F::make_lvar(SymID("symbol_test_w")), ZLEQ, F::make_z(1)));
+  T f1 = binary(var(SymID("symbol_test_v")), ZLEQ, z(1));
+  T f2 = binary(var(SymID(std::string("symbol_test_v"))), ZLEQ, z(1));
+  EXPECT_TRUE(f1 == f2);
+  EXPECT_TRUE(f1 != binary(var("symbol_test_w"), ZLEQ, z(1)));
 
   VarEnv<standard_allocator> env;
   AVar v = env.extends_vars(0, SymID("symbol_test_v"), S(S::Int));
@@ -125,9 +124,9 @@ TEST(SymID, AnonymousVariablesInEnvironments) {
   EXPECT_TRUE(env.contains(t));
   EXPECT_FALSE(env.contains(SymID::fresh()));
   // Printing an anonymous variable does not need a name.
-  testing::internal::CaptureStdout();
-  F::make_lvar(t).print();
-  EXPECT_EQ(testing::internal::GetCapturedStdout(), "% " + t.to_string());
+  ::testing::internal::CaptureStdout();
+  var(t).print();
+  EXPECT_EQ(::testing::internal::GetCapturedStdout(), "% " + t.to_string());
 }
 
 TEST(SymID, BuiltinIdentifiersAreReserved) {

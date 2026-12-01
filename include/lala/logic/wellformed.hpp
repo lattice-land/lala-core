@@ -143,7 +143,8 @@ private:
   }
 
 public:
-  /** The formula held by `arena` (the conjunction of its roots, read as `Term`s) is a formula, with the same diagnostics as `check_formula(and(roots...))` on `TFormula`. */
+  /** The formula held by `arena` (the conjunction of its roots, read as `Term`s) is a formula.
+   * The diagnostics are those of the conjunction `and(roots...)`, although the arena has no such node. */
   template <class Alloc2>
   bool check_roots(const FormulaArena<Alloc2>& arena) {
     auto roots = arena.roots();
@@ -442,7 +443,7 @@ bool is_wellformed(const F& f, const Env& env, WFDiagnostic<typename F::allocato
   return checker.collect_existentials(f) && checker.check_formula(f);
 }
 
-/** \return `true` if the formula held by `arena` (the conjunction of its roots) is well-formed, with the same diagnostics as on the conjunction as a `TFormula`. */
+/** \return `true` if the formula held by `arena` (the conjunction of its roots) is well-formed. */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
 bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env, WFDiagnostic<Alloc>& diag) {
   impl::WellformedChecker<Term<Alloc>, Env> checker(env, diag);
@@ -462,7 +463,7 @@ bool is_wellformed(const F& f, const Env& env = Env()) {
 }
 
 /** \return The sort of the term `t` if it is well-formed, where the sorts of the variables are given by `env` (and the existential quantifiers in `t`).
- * Contrarily to `TFormula::sort()`, the sort of logical variables is known, and existential quantifiers have the sort `Bool`.
+ * Contrarily to `Term::sort()`, the sort of logical variables is known, and existential quantifiers have the sort `Bool`.
  * The result is `{}` if `t` is not well-formed, or if its sort is a set of unknown elements (e.g., the empty set). */
 template <class F, class Env = VarEnv<battery::standard_allocator>>
 std::optional<Sort<typename F::allocator_type>> sort_of_term(const F& t, const Env& env = Env()) {

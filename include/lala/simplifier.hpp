@@ -46,7 +46,7 @@ struct SimplifierStats {
  *  3. Removing entailed formulas.
  *  4. Removing variable equality by tracking equivalence classes.
  *
- * The simplified formula can be obtained by calling `deinterpret()`.
+ * The simplified formula is written in place in the arena by calling `deinterpret(arena, substitute)`.
  * Given a solution to the simplified formula, the value of the variables deleted can be obtained by calling `print_variable()`.
  */
 template<class A, class Allocator>
@@ -156,7 +156,7 @@ public:
 
 public:
 
-  /** The variable of the store of `f`, a variable occurrence (a `TFormula` or a `Term`). */
+  /** The variable of the store of `f`, a variable occurrence. */
   template <class F>
   CUDA AVar var_of(const F& f) const {
     assert(f.is(F::LV));
@@ -267,28 +267,6 @@ public:
       stats.eliminated_constraints_by_icse().push_back(eliminated_constraints_by_icse);
     }
     return has_changed;
-  }
-
-  /** Perform algebraic simplification on the TNF (a sequence of `TFormula`).
-   * The non-eliminated constraints are assumed to be in TNF.
-   */
-  template <class Seq>
-  CUDA bool algebraic_simplify(Seq& tnf, SimplifierStats& stats) {
-    using F = typename Seq::value_type;
-    return algebraic_simplify_impl(tnf, stats,
-      [&](int i, int y) {
-        tnf[i].seq(1) = F::make_binary(
-          F::make_lvar(env.name_of(AVar{store_aty, y})),
-          ZMUL,
-          F::make_lvar(SymID("__CONSTANT_2")));
-      },
-      [&](int i, int x2, int y2) {
-        tnf[i].seq(0) = F::make_lvar(SymID("__CONSTANT_1"));
-        tnf[i].seq(1) = F::make_binary(
-          F::make_lvar(env.name_of(AVar{store_aty, x2})),
-          ZLEQ,
-          F::make_lvar(env.name_of(AVar{store_aty, y2})));
-      });
   }
 
   /** Perform algebraic simplification on the TNF of `arena`: its roots, at the positions given to `initialize_tnf`.
@@ -595,106 +573,7 @@ public:
   }
 
 private:
-  /** The logical constant denoting the value of the fixed universe `u`.
-   * \pre `u` must be a singleton. */
-  template <class F, class U>
-  CUDA F constant_of(const U& u) const {
-    return F::make_z(u.lb().load());
-  }
-
   /** The logical constraint describing the domain `u` of the variable `x`. */
-  template <class F, class U>
-  CUDA NI F domain_of(AVar x, const U& u) const {
-    if(u.is_bot()) { return F::make_false(); }
-    if(u.is_top()) { return F::make_true(); }
-    F var = F::make_lvar(env.name_of(x));
-    if(u.lb().is_top()) {
-      return F::make_binary(var, ZLEQ, F::make_z(u.ub().load()), get_allocator());
-    }
-    else if(u.ub().is_top()) {
-      return F::make_binary(var, ZGEQ, F::make_z(u.lb().load()), get_allocator());
-    }
-    logic_set<F> dom(1, get_allocator());
-    dom[0] = battery::make_tuple(F::make_z(u.lb().load()), F::make_z(u.ub().load()));
-    return F::make_binary(var, IN, F::make_set(std::move(dom)), get_allocator());
-  }
-
-  template <class F>
-  void substitute_var(F& f) const {
-    if(f.is_variable()) {
-      AVar x = var_of(f);
-      // Note: `find` is non-const, and anyways, `eliminate_useless_variables` is called before, hence find(x) = equivalence_classes[x].
-      int root = equivalence_classes[x.vid()];
-      if(x.vid() != root) {
-        x = AVar{store_aty, root};
-        f = F::make_lvar(env.name_of(x));
-      }
-      /** If the variable is eliminated, but still appear in a constraint at this stage, it means it's an "extra" constraint not in TNF, and therefore substitute the variable by its constant. */
-      if(eliminated_variables.test(x.vid())) {
-        auto k = constant_of<F>((*sub)[x.vid()]);
-        if(env[x].sort.is_bool() && k.is(F::Z)) {
-          f = k.z() == 0 ? F::make_false() : F::make_true();
-        }
-        else {
-          f = std::move(k);
-        }
-      }
-    }
-  }
-
-public:
-  /** Given any formula (not necessarily in TNF), we substitute each variable with its representative variable or a constant if it got eliminated. */
-  template <class F>
-  CUDA void substitute(F& f) const {
-    f.inplace_map([this](F& leaf, const F&) { substitute_var(leaf); });
-  }
-
-private:
-  // Deinterpret the existential quantifiers (only one per equivalence classes), and the domain of each variable.
-  template <class Seq>
-  CUDA void deinterpret_vars(Seq& seq) {
-    using F = TFormula<allocator_type>;
-    for(int i = 0; i < equivalence_classes.size(); ++i) {
-      if(equivalence_classes[i] == i && !eliminated_variables.test(i)) {
-        const auto& x = env[AVar{store_aty, i}];
-        seq.push_back(F::make_exists(x.name, x.sort));
-        seq.push_back(domain_of<F>(AVar{store_aty, i}, constants[i]));
-      }
-    }
-  }
-
-  template <class Seq1, class Seq2>
-  CUDA void deinterpret_constraints(Seq1& seq, const Seq2& formulas, bool enable_substitute = false) {
-    // Deinterpret the simplified formulas.
-    for(int i = 0; i < formulas.size(); ++i) {
-      if(!eliminated_formulas.test(i)) {
-        seq.push_back(formulas[i]);
-        if(enable_substitute) {
-          substitute(seq.back());
-        }
-      }
-    }
-  }
-
-public:
-  template <class Seq>
-  CUDA NI TFormula<allocator_type> deinterpret(const Seq& source, bool substitute) {
-    using F = TFormula<allocator_type>;
-    typename F::Sequence seq(get_allocator());
-    if(is_bot()) {
-      return F::make_false();
-    }
-    if(eliminated_variables.all() || eliminated_formulas.all()) {
-      return F::make_true();
-    }
-    deinterpret_vars(seq);
-    deinterpret_constraints(seq, source, substitute);
-    return seq.size() == 0 ? F::make_true() : F::make_nary(AND, std::move(seq));
-  }
-
-  /* --- On a `FormulaArena` --- */
-
-private:
   template <class Alloc2, class U>
   Ref domain_of(FormulaArena<Alloc2>& arena, AVar x, const U& u) const {
     if(u.is_bot()) { return Ref::boolean(false); }
@@ -710,7 +589,8 @@ private:
     return arena.make(IN, {var, set});
   }
 
-  /** The representative of the variable `f`, or its constant if it is eliminated (see `substitute_var`). */
+  /** The representative of the variable `f`, or its constant if it is eliminated.
+   * If the variable is eliminated, but still appears in a constraint at this stage, it is an "extra" constraint not in TNF: the variable is substituted by its constant. */
   template <class Alloc2>
   Ref substitute_var(FormulaArena<Alloc2>& arena, Ref f) const {
     AVar x = var_of(Term<Alloc2>(arena, f));
@@ -730,7 +610,7 @@ private:
   }
 
 public:
-  /** Substitute in place each variable of `f` (in an arena) by its representative, or by its constant if it is eliminated.
+  /** Given any formula `f` (not necessarily in TNF), substitute in place each variable by its representative, or by its constant if it is eliminated.
    * \return `f`, or the substituted variable if `f` is a variable. */
   template <class Alloc2>
   Ref substitute(FormulaArena<Alloc2>& arena, Ref f) const {

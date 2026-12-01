@@ -10,6 +10,7 @@
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
 #include "lala/logic/formula_arena.hpp"
+#include "builders.hpp"
 
 /** Test helpers to check that a transformation preserves the meaning of a formula:
  *  - `ground_eval` computes the value of a formula under an assignment of its variables;
@@ -135,73 +136,76 @@ bool same_meaning(const Term<Alloc>& f, const Term<Alloc>& g, const std::vector<
   return true;
 }
 
-/** Random well-sorted formulas over `x, y, z: int` and `a, b: bool`, as `TFormula` (to compare with the `TFormula` algorithms) to be converted into an arena. */
+/** Random well-sorted formulas over `x, y, z: int` and `a, b: bool`, built in `test_arena()`. */
 class RandomFormulas {
-  using F = TFormula<battery::standard_allocator>;
   std::mt19937 rng;
   bool with_ite;
 
   int pick(int n) { return std::uniform_int_distribution<int>(0, n - 1)(rng); }
-  F ivar() { const char* names[] = {"x", "y", "z"}; return F::make_lvar(SymID(names[pick(3)])); }
-  F bvar() { return F::make_lvar(SymID(pick(2) ? "a" : "b")); }
-  F k() { return F::make_z(pick(7) - 3); }
+  T ivar() { const char* names[] = {"x", "y", "z"}; return var(names[pick(3)]); }
+  T bvar() { return var(pick(2) ? "a" : "b"); }
+  T k() { return z(pick(7) - 3); }
 
-  F nary(Sig sig, bool is_int, int depth) {
-    F::Sequence seq;
+  T nary(Sig sig, bool is_int, int depth) {
+    std::vector<Ref> cs;
     int n = 2 + pick(2);
     for(int i = 0; i < n; ++i) {
-      seq.push_back(is_int ? int_term(depth - 1) : bool_term(depth - 1));
+      cs.push_back((is_int ? int_term(depth - 1) : bool_term(depth - 1)).ref());
     }
-    return F::make_nary(sig, std::move(seq));
+    return term(test_arena().make(sig, battery::span<const Ref>(cs.data(), cs.size())));
   }
 
 public:
   /** `with_ite`: generate `ITE` terms (not supported by the ternarization). */
   RandomFormulas(unsigned seed, bool with_ite = true): rng(seed), with_ite(with_ite) {}
 
-  F int_term(int depth) {
+  T int_term(int depth) {
     if(depth <= 0 || pick(4) == 0) {
       return pick(2) ? ivar() : k();
     }
     switch(pick(12)) {
       case 0: return nary(ZADD, true, depth);
       case 1: return nary(ZMUL, true, depth);
-      case 2: return F::make_binary(int_term(depth - 1), ZSUB, int_term(depth - 1));
-      case 3: return F::make_unary(ZNEG, int_term(depth - 1));
-      case 4: return F::make_unary(ZABS, int_term(depth - 1));
-      case 5: return F::make_binary(int_term(depth - 1), pick(2) ? ZMIN : ZMAX, int_term(depth - 1));
-      case 6: { Sig divs[] = {ZTDIV, ZFDIV, ZCDIV, ZEDIV}; return F::make_binary(int_term(depth - 1), divs[pick(4)], int_term(depth - 1)); }
-      case 7: { Sig mods[] = {ZTMOD, ZFMOD, ZCMOD, ZEMOD}; return F::make_binary(int_term(depth - 1), mods[pick(4)], int_term(depth - 1)); }
-      case 8: return F::make_unary(BOOL2INT, bool_term(depth - 1));
-      case 9: if(with_ite) { return F::make_nary(ITE, F::Sequence({bool_term(depth - 1), int_term(depth - 1), int_term(depth - 1)})); } return int_term(depth - 1);
-      case 10: return F::make_binary(int_term(depth - 1), ZPOW, F::make_z(pick(3)));
-      default: return F::make_binary(ivar(), ZADD, k());
+      case 2: { T l = int_term(depth - 1); T r = int_term(depth - 1); return binary(l, ZSUB, r); }
+      case 3: return unary(ZNEG, int_term(depth - 1));
+      case 4: return unary(ZABS, int_term(depth - 1));
+      case 5: { T l = int_term(depth - 1); Sig s = pick(2) ? ZMIN : ZMAX; T r = int_term(depth - 1); return binary(l, s, r); }
+      case 6: { Sig divs[] = {ZTDIV, ZFDIV, ZCDIV, ZEDIV}; T l = int_term(depth - 1); Sig s = divs[pick(4)]; T r = int_term(depth - 1); return binary(l, s, r); }
+      case 7: { Sig mods[] = {ZTMOD, ZFMOD, ZCMOD, ZEMOD}; T l = int_term(depth - 1); Sig s = mods[pick(4)]; T r = int_term(depth - 1); return binary(l, s, r); }
+      case 8: return unary(BOOL2INT, bool_term(depth - 1));
+      case 9: if(with_ite) { T c = bool_term(depth - 1); T t = int_term(depth - 1); T e = int_term(depth - 1); return app(ITE, {c, t, e}); } return int_term(depth - 1);
+      case 10: { T l = int_term(depth - 1); return binary(l, ZPOW, z(pick(3))); }
+      default: { T x = ivar(); return binary(x, ZADD, k()); }
     }
   }
 
-  F bool_term(int depth) {
+  T bool_term(int depth) {
     if(depth <= 0 || pick(5) == 0) {
-      return pick(3) ? bvar() : F::make_bool(pick(2));
+      return pick(3) ? bvar() : boolean(pick(2));
     }
     switch(pick(12)) {
-      case 0: { Sig cmps[] = {ZEQ, ZNEQ, ZLEQ, ZLT, ZGT, ZGEQ}; return F::make_binary(int_term(depth - 1), cmps[pick(6)], int_term(depth - 1)); }
-      case 1: { Sig cmps[] = {ZEQ, ZNEQ, ZLEQ, ZLT, ZGT, ZGEQ}; return F::make_binary(k(), cmps[pick(6)], ivar()); }
+      case 0: { Sig cmps[] = {ZEQ, ZNEQ, ZLEQ, ZLT, ZGT, ZGEQ}; T l = int_term(depth - 1); Sig s = cmps[pick(6)]; T r = int_term(depth - 1); return binary(l, s, r); }
+      case 1: { Sig cmps[] = {ZEQ, ZNEQ, ZLEQ, ZLT, ZGT, ZGEQ}; T l = k(); Sig s = cmps[pick(6)]; T r = ivar(); return binary(l, s, r); }
       case 2: return nary(AND, false, depth);
       case 3: return nary(OR, false, depth);
-      case 4: return F::make_unary(NOT, bool_term(depth - 1));
-      case 5: return F::make_binary(bool_term(depth - 1), IMPLY, bool_term(depth - 1));
-      case 6: return F::make_binary(bool_term(depth - 1), EQUIV, bool_term(depth - 1));
-      case 7: return F::make_binary(bool_term(depth - 1), XOR, bool_term(depth - 1));
-      case 8: return F::make_unary(INT2BOOL, int_term(depth - 1));
+      case 4: return unary(NOT, bool_term(depth - 1));
+      case 5: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, IMPLY, r); }
+      case 6: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, EQUIV, r); }
+      case 7: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, XOR, r); }
+      case 8: return unary(INT2BOOL, int_term(depth - 1));
       case 9: {
-        logic_set<F> set;
+        T e = int_term(depth - 1);
         int l = pick(5) - 2;
-        set.push_back(battery::make_tuple(F::make_z(l), F::make_z(l + pick(2))));
-        if(pick(2)) { set.push_back(battery::make_tuple(F::make_z(l + 2), F::make_z(l + 3))); }
-        return F::make_binary(int_term(depth - 1), IN, F::make_set(std::move(set)));
+        std::vector<Ref> bounds = {test_arena().make_int(l), test_arena().make_int(l + pick(2))};
+        if(pick(2)) {
+          bounds.push_back(test_arena().make_int(l + 2));
+          bounds.push_back(test_arena().make_int(l + 3));
+        }
+        T set = term(test_arena().make_set(battery::span<const Ref>(bounds.data(), bounds.size())));
+        return binary(e, IN, set);
       }
-      case 10: return F::make_binary(F::make_binary(ivar(), ZADD, F::make_unary(ZNEG, ivar())), pick(2) ? ZEQ : ZNEQ, F::make_z(0));
-      default: return F::make_binary(F::make_binary(ivar(), ZADD, k()), ZNEQ, k());
+      case 10: { T x = ivar(); T y = ivar(); Sig s = pick(2) ? ZEQ : ZNEQ; return binary(binary(x, ZADD, unary(ZNEG, y)), s, z(0)); }
+      default: { T x = ivar(); T k1 = k(); T k2 = k(); return binary(binary(x, ZADD, k1), ZNEQ, k2); }
     }
   }
 };

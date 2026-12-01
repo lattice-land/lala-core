@@ -19,7 +19,13 @@
  *
  * All the nodes of a formula are stored in a single buffer, the `FormulaArena`, and a node refers to its children by `Ref`, a 32-bit handle.
  * Variables, Booleans and small integers are stored inside the `Ref` itself, so they take no node.
- * Compared to `TFormula` (80 bytes per node, including each occurrence of a variable or constant), this takes 7-10x less memory on the MiniZinc Challenge instances.
+ * Compared to the former tree representation `TFormula` (80 bytes per node, including each occurrence of a variable or constant), this takes 7-10x less memory on the MiniZinc Challenge instances.
+ *
+ * A formula is a first-order logical formula, and everything is represented at the same level (term, formula, predicate, variable, constant).
+ * This is convenient when modelling, to avoid creating intermediate Boolean variables when reifying: we can have `x + (x > y \/ y > x + 4) >= 1`.
+ * Differently from first-order logic, the existential quantifier does not have a subformula, i.e., we write \f$ \exists{x:Int} \land \exists{y:Int} \land x < y\f$.
+ * This semantics comes from "dynamic predicate logic" where a formula is interpreted in a context (here the abstract element).
+ * The abstract domain in which a formula is interpreted is not part of the formula: it is chosen by the interpretation functions.
  *
  * A `Ref` is the index of a node in its arena: holding the same `Ref` in several places is free, and the node is shared.
  * Consequently, an in-place edit (`children_mut`, `set_op`) is visible through every `Ref` to that node: only edit nodes you created and did not share. */
@@ -229,7 +235,7 @@ public:
   CUDA static constexpr Ref make_bool(bool b) { return Ref::boolean(b); }
   CUDA static constexpr Ref make_var(SymID x) { return Ref::var(x); }
 
-  /** `op(children...)`. If `flatten` and `op` is a built-in associative symbol, the children `op(...)` are merged into the new node (as `TFormula::make_nary`). */
+  /** `op(children...)`. If `flatten` and `op` is a built-in associative symbol, the children `op(...)` are merged into the new node. */
   Ref make(SymID op, battery::span<const Ref> children, bool flatten = true) {
     assert(op.is_valid());
     bool merge = flatten && is_builtin(op) && is_associative(sig_of(op));
@@ -558,7 +564,7 @@ public:
 
   bool equal(Ref a, Ref b) const { return equal(a, *this, b); }
 
-  /** Print `r` with the same syntax as `TFormula::print`. */
+  /** Print `r` (prefixed by `% ` if `top_level`, as a comment in the output of a solver). */
   void print(Ref r, bool top_level = false) const {
     if(top_level) {
       printf("%% ");
@@ -680,7 +686,7 @@ private:
   }
 };
 
-/** A read-only view on a term of a `FormulaArena`, with the accessors of `TFormula`, so that read-only algorithms can be written against both.
+/** A read-only view on a term of a `FormulaArena`, with the accessors of a tree of terms (`index`, `seq`, `sig`, ...) on which the read-only algorithms are written.
  * It holds a reference to its arena: it can be copied but not assigned, and should not outlive the arena. */
 template <class Allocator = battery::standard_allocator>
 class Term {
@@ -690,7 +696,7 @@ public:
   using this_type = Term<Allocator>;
   using Existential = battery::tuple<SymID, Sort<Allocator>>;
 
-  /** The kinds of terms, numbered as the alternatives of `TFormula`. */
+  /** The kinds of terms. */
   static constexpr size_t B = 0;
   static constexpr size_t Z = B + 1;
   static constexpr size_t R = Z + 1;
@@ -787,7 +793,7 @@ public:
 
   CUDA Intervals s() const { return Intervals(arena_, arena_.children(ref_)); }
 
-  /** The sort of the term when it can be determined without an environment (as `TFormula::sort`). */
+  /** The sort of the term when it can be determined without an environment. */
   std::optional<Sort<Allocator>> sort() const {
     using sort_t = Sort<Allocator>;
     switch(index()) {
@@ -843,126 +849,10 @@ bool operator!=(const Term<Alloc1>& a, const Term<Alloc2>& b) {
   return !(a == b);
 }
 
-/* --- Conversion from and to `TFormula` (for the migration) --- */
-
-template <class Alloc, class Alloc2, class ESig>
-Ref from_tformula(const TFormula<Alloc2, ESig>& f, FormulaArena<Alloc>& arena);
-
-/** Copy the term `t` (a `TFormula` or a `Term`) into `arena`. */
-template <class Alloc, class Alloc2, class ESig>
-Ref copy_into(const TFormula<Alloc2, ESig>& t, FormulaArena<Alloc>& arena) {
-  return from_tformula(t, arena);
-}
-
+/** Copy the term `t` (of another arena) into `arena`. */
 template <class Alloc, class Alloc2>
 Ref copy_into(const Term<Alloc2>& t, FormulaArena<Alloc>& arena) {
   return arena.copy_from(t.arena(), t.ref());
-}
-
-/** Add `f` to `arena` (without flattening, so that the conversion back gives `f`). */
-template <class Alloc, class Alloc2, class ESig>
-Ref from_tformula(const TFormula<Alloc2, ESig>& f, FormulaArena<Alloc>& arena) {
-  using F = TFormula<Alloc2, ESig>;
-  switch(f.index()) {
-    case F::B: return Ref::boolean(f.b());
-    case F::Z: return arena.make_int(f.z());
-    case F::R: return arena.make_real(battery::get<0>(f.r()), battery::get<1>(f.r()));
-    case F::LV: return Ref::var(f.lv());
-    case F::E: return arena.make_exists(battery::get<0>(f.exists()), battery::get<1>(f.exists()));
-    case F::S: {
-      battery::vector<Ref, Alloc> bounds(arena.get_allocator());
-      bounds.reserve(2 * f.s().size());
-      for(int i = 0; i < f.s().size(); ++i) {
-        bounds.push_back(from_tformula(battery::get<0>(f.s()[i]), arena));
-        bounds.push_back(from_tformula(battery::get<1>(f.s()[i]), arena));
-      }
-      return arena.make_set(battery::span<const Ref>(bounds.data(), bounds.size()));
-    }
-    case F::Seq:
-    case F::ESeq: {
-      const auto& seq = f.is(F::Seq) ? f.seq() : f.eseq();
-      battery::vector<Ref, Alloc> cs(arena.get_allocator());
-      cs.reserve(seq.size());
-      for(int i = 0; i < seq.size(); ++i) {
-        cs.push_back(from_tformula(seq[i], arena));
-      }
-      SymID op = f.is(F::Seq) ? sym_of(f.sig()) : SymID(f.esig().data());
-      return arena.make(op, battery::span<const Ref>(cs.data(), cs.size()), false);
-    }
-    default: assert(false); return Ref();
-  }
-}
-
-/** Set the roots of `arena` to the conjuncts of `f` (or to `f` if it is not a conjunction). */
-template <class Alloc, class Alloc2, class ESig>
-void roots_from_tformula(const TFormula<Alloc2, ESig>& f, FormulaArena<Alloc>& arena) {
-  using F = TFormula<Alloc2, ESig>;
-  arena.clear_roots();
-  if(f.is(F::Seq) && f.sig() == AND) {
-    for(int i = 0; i < f.seq().size(); ++i) {
-      arena.push_root(from_tformula(f.seq(i), arena), false);
-    }
-  }
-  else {
-    arena.push_root(from_tformula(f, arena), false);
-  }
-}
-
-template <class Alloc2 = battery::standard_allocator, class Alloc>
-TFormula<Alloc2> to_tformula(const FormulaArena<Alloc>& arena, Ref r) {
-  using F = TFormula<Alloc2>;
-  switch(r.tag()) {
-    case Ref::BOOL: return F::make_bool(r.boolean());
-    case Ref::INT: return F::make_z(r.small_int_value());
-    case Ref::VAR: return F::make_lvar(r.var());
-    case Ref::NODE: break;
-  }
-  switch(arena.kind(r)) {
-    case NodeKind::BIG_INT: return F::make_z(arena.int_value(r));
-    case NodeKind::REAL: return F::make_real(arena.real(r));
-    case NodeKind::EXISTS: return F::make_exists(arena.exists_var(r), Sort<Alloc2>(arena.exists_sort(r)));
-    case NodeKind::SET: {
-      auto bounds = arena.children(r);
-      logic_set<F> set;
-      for(size_t i = 0; i < bounds.size(); i += 2) {
-        set.push_back(battery::make_tuple(to_tformula<Alloc2>(arena, bounds[i]), to_tformula<Alloc2>(arena, bounds[i + 1])));
-      }
-      return F::make_set(std::move(set));
-    }
-    case NodeKind::APP: {
-      auto cs = arena.children(r);
-      typename F::Sequence seq;
-      seq.reserve(cs.size());
-      for(size_t i = 0; i < cs.size(); ++i) {
-        seq.push_back(to_tformula<Alloc2>(arena, cs[i]));
-      }
-      SymID op = arena.op(r);
-      if(is_builtin(op)) {
-        return F::make_nary(sig_of(op), std::move(seq), false);
-      }
-      return F::make_nary(battery::string<Alloc2>(op.data()), std::move(seq));
-    }
-    default: assert(false); return F::make_false();
-  }
-}
-
-/** The conjunction of the roots of `arena` (`true` if there is none, the root itself if there is one). */
-template <class Alloc2 = battery::standard_allocator, class Alloc>
-TFormula<Alloc2> to_tformula(const FormulaArena<Alloc>& arena) {
-  using F = TFormula<Alloc2>;
-  auto roots = arena.roots();
-  if(roots.size() == 0) {
-    return F::make_true();
-  }
-  if(roots.size() == 1) {
-    return to_tformula<Alloc2>(arena, roots[0]);
-  }
-  typename F::Sequence seq;
-  seq.reserve(roots.size());
-  for(size_t i = 0; i < roots.size(); ++i) {
-    seq.push_back(to_tformula<Alloc2>(arena, roots[i]));
-  }
-  return F::make_nary(AND, std::move(seq), false);
 }
 
 } // namespace lala
