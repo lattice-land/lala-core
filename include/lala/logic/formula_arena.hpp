@@ -19,8 +19,9 @@
  *
  * Every term (variable, constant, application, set, existential, ...) is referred to by a `Ref`, 32 bits.
  * Variables, Booleans and small integers are immediate: their value is stored in the `Ref` itself.
- * The other terms are stored in a block of the arena: a header word followed by their payload (e.g., the `Ref`s of the children of an application).
- * The `Ref` of such a term holds the offset of its block in the buffer of the arena, in 32-bit words.
+ * The other terms are stored in a block of the arena: a header followed by their payload (e.g., the `Ref`s of the children of an application).
+ * The `Ref` of such a term holds the offset of its block in the buffer of the arena; blocks start on an 8-byte boundary.
+ * Every `Ref` also holds the kind of its term (`TermKind`), so the kind is known without reading the arena.
  *
  * Differently from first-order logic, the existential quantifier does not have a subformula, i.e., we write \f$ \exists{x:Int} \land \exists{y:Int} \land x < y\f$.
  * This semantics comes from "dynamic predicate logic" where a formula is interpreted in a context (here the abstract element).
@@ -45,36 +46,53 @@ CUDA constexpr inline bool is_builtin(SymID op) {
   return is_builtin(sig_of(op));
 }
 
-/** A reference to a term, 32 bits: a 2-bit tag (low bits) and a 30-bit payload.
- * Immediate terms are stored in the reference itself: variables (`VAR`, the payload is the identifier of the symbol), Booleans (`BOOL`) and integers in `[MIN_INT, MAX_INT]` (`INT`).
- * Every other term is stored in a block of a `FormulaArena` (`BLOCK`), and the payload is the offset of the block in the buffer of the arena, in 32-bit words. */
+/** The kind of a term, stored in the 3 low bits of every reference (`Ref::kind`), and in the header of every block.
+ * The immediate kinds (`BOOL`, `INT`, `VAR`) are stored in the reference itself; the other kinds are stored in a block of a `FormulaArena`. */
+enum class TermKind : uint8_t {
+  BOOL = 0,     ///< A Boolean, immediate.
+  INT = 1,      ///< An integer in `[Ref::MIN_INT, Ref::MAX_INT]`, immediate.
+  VAR = 2,      ///< A variable, immediate: the payload is the identifier of its symbol.
+  BIG_INT = 3,  ///< An integer outside `[Ref::MIN_INT, Ref::MAX_INT]`. Block payload: an int64 (2 words).
+  REAL = 4,     ///< A real number approximated by the interval `[lb, ub]`. Block payload: 2 doubles (4 words).
+  SET = 5,      ///< `{l1..u1, ..., ln..un}`. Block payload: `Ref[2n]`, the bounds of the intervals.
+  EXISTS = 6,   ///< `var x:sort`. No block payload: `x` and the sort are in the header.
+  APP = 7       ///< `op(c1, ..., cn)`, `op` is a built-in (`Sig`) or an extended symbol. Block payload: `Ref[n]`.
+};
+
+/** A reference to a term, 32 bits: the kind of the term (`TermKind`, 3 low bits) and a 29-bit payload.
+ * Immediate terms are stored in the reference itself: Booleans (`BOOL`), integers in `[MIN_INT, MAX_INT]` (`INT`) and variables (`VAR`, the payload is the identifier of the symbol).
+ * Every other term is stored in a block of a `FormulaArena`, and the payload is the offset of the block in the buffer of the arena, in 8-byte units (blocks start on an 8-byte boundary).
+ * Hence the kind of a term is known without reading the arena. */
 class Ref {
   uint32_t bits;
   CUDA constexpr explicit Ref(uint32_t bits): bits(bits) {}
+  CUDA constexpr Ref(TermKind kind, uint32_t payload): bits((payload << 3) | static_cast<uint32_t>(kind)) {}
 
 public:
-  enum Tag : uint32_t { BLOCK = 0, VAR = 1, INT = 2, BOOL = 3 };
-  static constexpr int32_t MIN_INT = -(1 << 29);
-  static constexpr int32_t MAX_INT = (1 << 29) - 1;
-  static constexpr uint32_t MAX_PAYLOAD = (1u << 30) - 1;
+  static constexpr int32_t MIN_INT = -(1 << 28);
+  static constexpr int32_t MAX_INT = (1 << 28) - 1;
+  static constexpr uint32_t MAX_PAYLOAD = (1u << 29) - 1;
+  /** The maximal offset of a block, in 32-bit words (the arena holds at most 4 GiB). */
+  static constexpr size_t MAX_OFFSET = 2 * static_cast<size_t>(MAX_PAYLOAD);
 
   /** The default reference is `true`. */
-  CUDA constexpr Ref(): bits((1u << 2) | BOOL) {}
+  CUDA constexpr Ref(): Ref(TermKind::BOOL, 1) {}
 
   CUDA static constexpr Ref from_bits(uint32_t b) { return Ref(b); }
 
-  CUDA static constexpr Ref block(uint32_t offset) {
-    assert(offset <= MAX_PAYLOAD);
-    return Ref((offset << 2) | BLOCK);
+  /** A block of kind `kind` at the (even) offset `offset`, in 32-bit words. */
+  CUDA static constexpr Ref block(TermKind kind, size_t offset) {
+    assert(kind >= TermKind::BIG_INT && offset % 2 == 0 && offset <= MAX_OFFSET);
+    return Ref(kind, static_cast<uint32_t>(offset / 2));
   }
 
   CUDA static constexpr Ref var(SymID x) {
     assert(x.is_valid() && static_cast<uint32_t>(x.id()) <= MAX_PAYLOAD);
-    return Ref((static_cast<uint32_t>(x.id()) << 2) | VAR);
+    return Ref(TermKind::VAR, static_cast<uint32_t>(x.id()));
   }
 
   CUDA static constexpr Ref boolean(bool b) {
-    return Ref((static_cast<uint32_t>(b) << 2) | BOOL);
+    return Ref(TermKind::BOOL, static_cast<uint32_t>(b));
   }
 
   CUDA static constexpr bool fits_inline(logic_int v) {
@@ -84,20 +102,21 @@ public:
   /** \pre `fits_inline(v)`; use `FormulaArena::make_int` for any integer. */
   CUDA static constexpr Ref small_int(logic_int v) {
     assert(fits_inline(v));
-    return Ref((static_cast<uint32_t>(static_cast<int32_t>(v)) << 2) | INT);
+    return Ref((static_cast<uint32_t>(static_cast<int32_t>(v)) << 3) | static_cast<uint32_t>(TermKind::INT));
   }
 
-  CUDA constexpr Tag tag() const { return static_cast<Tag>(bits & 3u); }
-  CUDA constexpr bool is_block() const { return tag() == BLOCK; }
-  CUDA constexpr bool is_var() const { return tag() == VAR; }
-  CUDA constexpr bool is_small_int() const { return tag() == INT; }
-  CUDA constexpr bool is_bool() const { return tag() == BOOL; }
+  CUDA constexpr TermKind kind() const { return static_cast<TermKind>(bits & 7u); }
+  CUDA constexpr bool is_block() const { return kind() >= TermKind::BIG_INT; }
+  CUDA constexpr bool is_var() const { return kind() == TermKind::VAR; }
+  CUDA constexpr bool is_small_int() const { return kind() == TermKind::INT; }
+  CUDA constexpr bool is_bool() const { return kind() == TermKind::BOOL; }
 
-  CUDA constexpr uint32_t offset() const { assert(is_block()); return bits >> 2; }
-  CUDA constexpr SymID var() const { assert(is_var()); return SymID::from_id(static_cast<int>(bits >> 2)); }
-  CUDA constexpr bool boolean() const { assert(is_bool()); return (bits >> 2) != 0; }
+  /** The offset of the block in the buffer of its arena, in 32-bit words. */
+  CUDA constexpr size_t offset() const { assert(is_block()); return 2 * static_cast<size_t>(bits >> 3); }
+  CUDA constexpr SymID var() const { assert(is_var()); return SymID::from_id(static_cast<int>(bits >> 3)); }
+  CUDA constexpr bool boolean() const { assert(is_bool()); return (bits >> 3) != 0; }
   /** Arithmetic right shift (defined since C++20) restores the sign. */
-  CUDA constexpr logic_int small_int_value() const { assert(is_small_int()); return static_cast<int32_t>(bits) >> 2; }
+  CUDA constexpr logic_int small_int_value() const { assert(is_small_int()); return static_cast<int32_t>(bits) >> 3; }
   CUDA constexpr uint32_t raw() const { return bits; }
 
   CUDA constexpr bool operator==(const Ref& other) const { return bits == other.bits; }
@@ -106,19 +125,9 @@ public:
 
 static_assert(sizeof(Ref) == 4);
 
-/** The kinds of block, stored in the 3 low bits of the first word of a block. */
-enum class BlockKind : uint8_t {
-  APP = 0,      ///< `op(c1, ..., cn)`, `op` is a built-in (`Sig`) or an extended symbol. Payload: `Ref[n]`.
-  SET = 1,      ///< `{l1..u1, ..., ln..un}`. Payload: `Ref[2n]`, the bounds of the intervals.
-  EXISTS = 2,   ///< `var x:sort`. No payload: `x` and the sort are in the header.
-  BIG_INT = 3,  ///< An integer outside `[Ref::MIN_INT, Ref::MAX_INT]`. Payload: an int64 (2 words).
-  REAL = 4,     ///< A real number approximated by the interval `[lb, ub]`. Payload: 2 doubles (4 words).
-  FORWARDED = 7 ///< Internal to `FormulaArena::compact`.
-};
-
 /** The header of a block, decoded from its first two words: `word0 = kind | n << 3` and `word1 = sym`. */
 struct BlockHeader {
-  BlockKind kind;
+  TermKind kind;
   /** APP: the arity. SET: the number of intervals. EXISTS: the code of the sort (4 bits per nesting level, see `FormulaArena`). */
   uint32_t n;
   /** APP: the operator. EXISTS: the variable. */
@@ -162,23 +171,35 @@ private:
     words.push_back(Ref::from_bits(w));
   }
 
-  /** Push the header of a block; the capacity must have been ensured before. */
-  uint32_t push_header(BlockKind kind, uint32_t n, int sym) {
+  /** The first word of a block that `compact()` has moved. `BOOL` is never the kind of a block. */
+  static constexpr uint32_t FORWARDED = static_cast<uint32_t>(TermKind::BOOL);
+
+  /** Push the header of a block and return the reference to the block; the capacity must have been ensured before.
+   * Every block has an even size, so the buffer always has an even size and every block starts on an 8-byte boundary. */
+  Ref push_header(TermKind kind, uint32_t n, int sym) {
     assert(fits_n(n));
-    assert(words.size() <= Ref::MAX_PAYLOAD);
-    uint32_t offset = static_cast<uint32_t>(words.size());
+    assert(words.size() % 2 == 0);
+    Ref res = Ref::block(kind, words.size());
     push_word(static_cast<uint32_t>(kind) | (n << 3));
     push_word(static_cast<uint32_t>(sym));
-    return offset;
+    return res;
   }
 
-  CUDA static size_t size_of(BlockKind kind, uint32_t n) {
+  /** An application with an odd number of children is followed by one padding word. */
+  void push_padding(size_t n) {
+    if(n % 2 == 1) {
+      push_word(0);
+    }
+  }
+
+  /** The size of a block in 32-bit words, padding included (always even). */
+  CUDA static size_t size_of(TermKind kind, uint32_t n) {
     switch(kind) {
-      case BlockKind::APP: return 2 + n;
-      case BlockKind::SET: return 2 + 2 * static_cast<size_t>(n);
-      case BlockKind::EXISTS: return 2;
-      case BlockKind::BIG_INT: return 4;
-      case BlockKind::REAL: return 6;
+      case TermKind::APP: return 2 + n + (n % 2);
+      case TermKind::SET: return 2 + 2 * static_cast<size_t>(n);
+      case TermKind::EXISTS: return 2;
+      case TermKind::BIG_INT: return 4;
+      case TermKind::REAL: return 6;
       default: assert(false); return 2;
     }
   }
@@ -247,9 +268,9 @@ public:
     const Ref* base = words.data();
     bool aliased = words.size() > 0 && children.data() >= base && children.data() < base + words.size();
     size_t alias_offset = aliased ? static_cast<size_t>(children.data() - base) : 0;
-    ensure_capacity(words, 2 + n);
+    ensure_capacity(words, size_of(TermKind::APP, static_cast<uint32_t>(n)));
     const Ref* src = aliased ? words.data() + alias_offset : children.data();
-    Ref res = Ref::block(push_header(BlockKind::APP, static_cast<uint32_t>(n), op.id()));
+    Ref res = push_header(TermKind::APP, static_cast<uint32_t>(n), op.id());
     for(size_t i = 0; i < children.size(); ++i) {
       Ref c = src[i];
       if(merge && is_app_of(c, op)) {
@@ -263,6 +284,7 @@ public:
         words.push_back(c);
       }
     }
+    push_padding(n);
     return res;
   }
 
@@ -286,7 +308,7 @@ public:
     size_t alias_offset = aliased ? static_cast<size_t>(bounds.data() - base) : 0;
     ensure_capacity(words, 2 + bounds.size());
     const Ref* src = aliased ? words.data() + alias_offset : bounds.data();
-    Ref res = Ref::block(push_header(BlockKind::SET, static_cast<uint32_t>(bounds.size() / 2), 0));
+    Ref res = push_header(TermKind::SET, static_cast<uint32_t>(bounds.size() / 2), 0);
     for(size_t i = 0; i < bounds.size(); ++i) {
       words.push_back(src[i]);
     }
@@ -301,7 +323,7 @@ public:
   Ref make_exists(SymID x, const Sort<Alloc2>& sort) {
     assert(x.is_valid());
     ensure_capacity(words, 2);
-    return Ref::block(push_header(BlockKind::EXISTS, encode_sort(sort_type(sort, get_allocator())), x.id()));
+    return push_header(TermKind::EXISTS, encode_sort(sort_type(sort, get_allocator())), x.id());
   }
 
   /** Any integer: immediate if it fits in the reference, otherwise in a block. */
@@ -310,7 +332,7 @@ public:
       return Ref::small_int(v);
     }
     ensure_capacity(words, 4);
-    Ref res = Ref::block(push_header(BlockKind::BIG_INT, 0, 0));
+    Ref res = push_header(TermKind::BIG_INT, 0, 0);
     uint64_t bits;
     std::memcpy(&bits, &v, sizeof(bits));
     push_word(static_cast<uint32_t>(bits));
@@ -320,7 +342,7 @@ public:
 
   Ref make_real(double lb, double ub) {
     ensure_capacity(words, 6);
-    Ref res = Ref::block(push_header(BlockKind::REAL, 0, 0));
+    Ref res = push_header(TermKind::REAL, 0, 0);
     for(double d : {lb, ub}) {
       uint64_t bits;
       std::memcpy(&bits, &d, sizeof(bits));
@@ -336,12 +358,12 @@ public:
     if(!r.is_block()) {
       return r;
     }
-    switch(other.kind(r)) {
-      case BlockKind::BIG_INT: return make_int(other.int_value(r));
-      case BlockKind::REAL: return make_real(battery::get<0>(other.real(r)), battery::get<1>(other.real(r)));
-      case BlockKind::EXISTS: return make_exists(other.exists_var(r), other.exists_sort(r));
-      case BlockKind::SET:
-      case BlockKind::APP: {
+    switch(r.kind()) {
+      case TermKind::BIG_INT: return make_int(other.int_value(r));
+      case TermKind::REAL: return make_real(battery::get<0>(other.real(r)), battery::get<1>(other.real(r)));
+      case TermKind::EXISTS: return make_exists(other.exists_var(r), other.exists_sort(r));
+      case TermKind::SET:
+      case TermKind::APP: {
         // The children are read by index: `other` might be this arena, whose buffer can be reallocated by the copies.
         size_t k = other.children(r).size();
         battery::vector<Ref, allocator_type> copied(get_allocator());
@@ -350,7 +372,7 @@ public:
           copied.push_back(copy_from(other, other.child(r, i)));
         }
         battery::span<const Ref> cs(copied.data(), copied.size());
-        return other.kind(r) == BlockKind::SET ? make_set(cs) : make(other.op(r), cs, false);
+        return r.kind() == TermKind::SET ? make_set(cs) : make(other.op(r), cs, false);
       }
       default: assert(false); return r;
     }
@@ -390,18 +412,17 @@ public:
 
   CUDA BlockHeader header(Ref r) const {
     uint32_t w0 = word(r.offset());
-    return BlockHeader{static_cast<BlockKind>(w0 & 7u), w0 >> 3, SymID::from_id(static_cast<int>(word(r.offset() + 1)))};
+    return BlockHeader{static_cast<TermKind>(w0 & 7u), w0 >> 3, SymID::from_id(static_cast<int>(word(r.offset() + 1)))};
   }
 
-  CUDA BlockKind kind(Ref r) const { return static_cast<BlockKind>(word(r.offset()) & 7u); }
-  CUDA bool is_app(Ref r) const { return r.is_block() && kind(r) == BlockKind::APP; }
+  CUDA bool is_app(Ref r) const { return r.kind() == TermKind::APP; }
   CUDA bool is_app_of(Ref r, SymID op) const { return is_app(r) && this->op(r) == op; }
   CUDA bool is_app_of(Ref r, Sig sig) const { return is_app_of(r, sym_of(sig)); }
-  CUDA bool is_set(Ref r) const { return r.is_block() && kind(r) == BlockKind::SET; }
-  CUDA bool is_exists(Ref r) const { return r.is_block() && kind(r) == BlockKind::EXISTS; }
-  CUDA bool is_real(Ref r) const { return r.is_block() && kind(r) == BlockKind::REAL; }
+  CUDA bool is_set(Ref r) const { return r.kind() == TermKind::SET; }
+  CUDA bool is_exists(Ref r) const { return r.kind() == TermKind::EXISTS; }
+  CUDA bool is_real(Ref r) const { return r.kind() == TermKind::REAL; }
   /** Integers, immediate or in a block. */
-  CUDA bool is_int(Ref r) const { return r.is_small_int() || (r.is_block() && kind(r) == BlockKind::BIG_INT); }
+  CUDA bool is_int(Ref r) const { return r.kind() == TermKind::INT || r.kind() == TermKind::BIG_INT; }
 
   /** APP: the number of children. SET: the number of intervals. */
   CUDA uint32_t arity(Ref r) const { return word(r.offset()) >> 3; }
@@ -412,8 +433,8 @@ public:
   /** APP: its `n` children. SET: the `2n` bounds of its intervals. */
   CUDA battery::span<const Ref> children(Ref r) const {
     BlockHeader h = header(r);
-    assert(h.kind == BlockKind::APP || h.kind == BlockKind::SET);
-    size_t k = h.kind == BlockKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
+    assert(h.kind == TermKind::APP || h.kind == TermKind::SET);
+    size_t k = h.kind == TermKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
     return battery::span<const Ref>(words.data() + r.offset() + 2, k);
   }
 
@@ -454,8 +475,8 @@ public:
   /** Overwrite the children of an application (or the bounds of a set); a child can be replaced by any `Ref`. */
   CUDA battery::span<Ref> children_mut(Ref r) {
     BlockHeader h = header(r);
-    assert(h.kind == BlockKind::APP || h.kind == BlockKind::SET);
-    size_t k = h.kind == BlockKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
+    assert(h.kind == TermKind::APP || h.kind == TermKind::SET);
+    size_t k = h.kind == TermKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
     return battery::span<Ref>(words.data() + r.offset() + 2, k);
   }
 
@@ -488,18 +509,18 @@ public:
       }
       size_t o = r.offset();
       uint32_t w0 = words[o].raw();
-      if(static_cast<BlockKind>(w0 & 7u) == BlockKind::FORWARDED) {
-        return Ref::block(words[o + 1].raw());
+      if((w0 & 7u) == FORWARDED) {
+        return words[o + 1];
       }
-      size_t size = size_of(static_cast<BlockKind>(w0 & 7u), w0 >> 3);
+      size_t size = size_of(static_cast<TermKind>(w0 & 7u), w0 >> 3);
       ensure_capacity(to, size);
-      uint32_t new_offset = static_cast<uint32_t>(to.size());
+      Ref moved = Ref::block(r.kind(), to.size());
       for(size_t i = 0; i < size; ++i) {
         to.push_back(words[o + i]);
       }
-      words[o] = Ref::from_bits(static_cast<uint32_t>(BlockKind::FORWARDED));
-      words[o + 1] = Ref::from_bits(new_offset);
-      return Ref::block(new_offset);
+      words[o] = Ref::from_bits(FORWARDED);
+      words[o + 1] = moved;
+      return moved;
     };
     for(size_t i = 0; i < roots_.size(); ++i) {
       roots_[i] = forward(roots_[i]);
@@ -507,10 +528,10 @@ public:
     size_t scan = 0;
     while(scan < to.size()) {
       uint32_t w0 = to[scan].raw();
-      BlockKind k = static_cast<BlockKind>(w0 & 7u);
+      TermKind k = static_cast<TermKind>(w0 & 7u);
       uint32_t n = w0 >> 3;
-      if(k == BlockKind::APP || k == BlockKind::SET) {
-        size_t num_children = k == BlockKind::SET ? 2 * static_cast<size_t>(n) : n;
+      if(k == TermKind::APP || k == TermKind::SET) {
+        size_t num_children = k == TermKind::SET ? 2 * static_cast<size_t>(n) : n;
         for(size_t j = 0; j < num_children; ++j) {
           Ref f = forward(to[scan + 2 + j]);
           to[scan + 2 + j] = f;
@@ -526,7 +547,7 @@ public:
   /** Structural equality of `a` in this arena and `b` in `other`. */
   template <class Alloc2>
   bool equal(Ref a, const FormulaArena<Alloc2>& other, Ref b) const {
-    if(a.tag() != b.tag()) {
+    if(a.kind() != b.kind()) {
       return false;
     }
     if(!a.is_block()) {
@@ -538,9 +559,9 @@ public:
       return false;
     }
     switch(ha.kind) {
-      case BlockKind::APP:
-      case BlockKind::SET: {
-        if(ha.kind == BlockKind::APP && ha.sym != hb.sym) {
+      case TermKind::APP:
+      case TermKind::SET: {
+        if(ha.kind == TermKind::APP && ha.sym != hb.sym) {
           return false;
         }
         auto ca = children(a);
@@ -552,9 +573,9 @@ public:
         }
         return true;
       }
-      case BlockKind::EXISTS: return ha.sym == hb.sym;
-      case BlockKind::BIG_INT: return int_value(a) == other.int_value(b);
-      case BlockKind::REAL: return real(a) == other.real(b);
+      case TermKind::EXISTS: return ha.sym == hb.sym;
+      case TermKind::BIG_INT: return int_value(a) == other.int_value(b);
+      case TermKind::REAL: return real(a) == other.real(b);
       default: assert(false); return false;
     }
   }
@@ -566,21 +587,18 @@ public:
     if(top_level) {
       printf("%% ");
     }
-    switch(r.tag()) {
-      case Ref::BOOL: printf("%s", r.boolean() ? "true" : "false"); return;
-      case Ref::INT: printf("%lld", r.small_int_value()); return;
-      case Ref::VAR: r.var().print(); return;
-      case Ref::BLOCK: break;
-    }
-    switch(kind(r)) {
-      case BlockKind::BIG_INT: printf("%lld", int_value(r)); break;
-      case BlockKind::REAL: {
+    switch(r.kind()) {
+      case TermKind::BOOL: printf("%s", r.boolean() ? "true" : "false"); break;
+      case TermKind::INT: printf("%lld", r.small_int_value()); break;
+      case TermKind::VAR: r.var().print(); break;
+      case TermKind::BIG_INT: printf("%lld", int_value(r)); break;
+      case TermKind::REAL: {
         auto [lb, ub] = real(r);
         if(lb == ub) { printf("%.50lf", lb); }
         else { printf("[%.50lf..%.50lf]", lb, ub); }
         break;
       }
-      case BlockKind::SET: {
+      case TermKind::SET: {
         auto bounds = children(r);
         printf("{");
         for(size_t i = 0; i < bounds.size(); i += 2) {
@@ -601,15 +619,14 @@ public:
         printf("}");
         break;
       }
-      case BlockKind::EXISTS: {
+      case TermKind::EXISTS: {
         printf("var ");
         exists_var(r).print();
         printf(":");
         exists_sort(r).print();
         break;
       }
-      case BlockKind::APP: print_app(r, top_level); break;
-      default: assert(false); break;
+      case TermKind::APP: print_app(r, top_level); break;
     }
   }
 
@@ -740,20 +757,17 @@ public:
   CUDA const arena_type& arena() const { return arena_; }
 
   CUDA size_t index() const {
-    switch(ref_.tag()) {
-      case Ref::BOOL: return B;
-      case Ref::INT: return Z;
-      case Ref::VAR: return LV;
-      case Ref::BLOCK: break;
+    switch(ref_.kind()) {
+      case TermKind::BOOL: return B;
+      case TermKind::INT:
+      case TermKind::BIG_INT: return Z;
+      case TermKind::VAR: return LV;
+      case TermKind::REAL: return R;
+      case TermKind::SET: return S;
+      case TermKind::EXISTS: return E;
+      case TermKind::APP: return Seq;
     }
-    switch(arena_.kind(ref_)) {
-      case BlockKind::APP: return Seq;
-      case BlockKind::SET: return S;
-      case BlockKind::EXISTS: return E;
-      case BlockKind::BIG_INT: return Z;
-      case BlockKind::REAL: return R;
-      default: assert(false); return B;
-    }
+    return B;
   }
 
   CUDA bool is(size_t kind) const { return index() == kind; }

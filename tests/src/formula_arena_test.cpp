@@ -57,6 +57,37 @@ TEST(Ref, BooleansVariablesAndDefault) {
   EXPECT_NE(Ref::small_int(1), Ref::var(SymID::from_id(1)));
 }
 
+/** Every reference holds the kind of its term: 3 bits of kind and 29 bits of payload. */
+TEST(Ref, Kinds) {
+  EXPECT_EQ(Ref::MAX_INT, (1 << 28) - 1);
+  EXPECT_EQ(Ref::MIN_INT, -(1 << 28));
+  EXPECT_EQ(Ref::MAX_PAYLOAD, (1u << 29) - 1);
+  EXPECT_EQ(Ref::boolean(true).kind(), TermKind::BOOL);
+  EXPECT_EQ(Ref::small_int(-3).kind(), TermKind::INT);
+  EXPECT_EQ(Ref::var(SymID("kinds_x")).kind(), TermKind::VAR);
+  Arena a;
+  Ref x = Ref::var(SymID("kinds_x"));
+  EXPECT_EQ(a.make_int(Ref::MAX_INT).kind(), TermKind::INT);
+  EXPECT_EQ(a.make_int(logic_int(1) << 28).kind(), TermKind::BIG_INT);
+  EXPECT_EQ(a.make_int(logic_int(Ref::MIN_INT) - 1).kind(), TermKind::BIG_INT);
+  EXPECT_EQ(a.make_real(1.0, 2.0).kind(), TermKind::REAL);
+  EXPECT_EQ(a.make_set({Ref::small_int(1), Ref::small_int(2)}).kind(), TermKind::SET);
+  EXPECT_EQ(a.make_exists(SymID("kinds_x"), S(S::Int)).kind(), TermKind::EXISTS);
+  EXPECT_EQ(a.make(ZADD, {x, x}).kind(), TermKind::APP);
+  for(Ref r : {Ref::boolean(false), Ref::small_int(0), x}) {
+    EXPECT_FALSE(r.is_block());
+  }
+  for(TermKind k : {TermKind::BIG_INT, TermKind::REAL, TermKind::SET, TermKind::EXISTS, TermKind::APP}) {
+    // The offset is stored in 8-byte units: an arena of up to 4 GiB is addressable (checked on the encoding, without allocating).
+    Ref beyond_2gib = Ref::block(k, size_t(1) << 29);
+    EXPECT_TRUE(beyond_2gib.is_block());
+    EXPECT_EQ(beyond_2gib.kind(), k);
+    EXPECT_EQ(beyond_2gib.offset(), size_t(1) << 29);
+    EXPECT_EQ(Ref::block(k, Ref::MAX_OFFSET).offset(), Ref::MAX_OFFSET);
+  }
+  EXPECT_EQ((Ref::MAX_OFFSET + 2) * sizeof(Ref), size_t(1) << 32);
+}
+
 TEST(Ref, BuiltinSymbols) {
   for(int i = 0; i <= MINIMIZE; ++i) {
     Sig sig = static_cast<Sig>(i);
@@ -86,6 +117,30 @@ TEST(FormulaArena, BigIntegers) {
   Ref small = a.make_int(7);
   EXPECT_TRUE(small.is_small_int());
   EXPECT_EQ(a.int_value(small), 7);
+}
+
+/** Blocks start on an 8-byte boundary: an application with an odd number of children is followed by one padding word. */
+TEST(FormulaArena, Padding) {
+  Arena a;
+  Ref x = Ref::var(SymID("pad_x"));
+  Ref neg = a.make(NOT, {x});
+  EXPECT_EQ(a.bytes(), 16);                 // 2 + 1 words, padded to 4.
+  Ref sum = a.make(ZADD, {x, x, x}, false);
+  EXPECT_EQ(a.bytes(), 16 + 24);            // 2 + 3 words, padded to 6.
+  Ref eq = a.make(ZEQ, {neg, sum});
+  EXPECT_EQ(a.bytes(), 16 + 24 + 16);       // 2 + 2 words, no padding.
+  for(Ref r : {neg, sum, eq}) {
+    EXPECT_EQ(r.offset() % 2, 0);
+  }
+  EXPECT_EQ(a.arity(neg), 1);
+  EXPECT_EQ(a.arity(sum), 3);
+  EXPECT_EQ(a.child(eq, 1), sum);
+  // `compact` moves the padding with its block.
+  a.push_root(eq);
+  Arena before = a;
+  a.compact();
+  EXPECT_EQ(a.bytes(), 16 + 24 + 16);
+  EXPECT_TRUE(same_roots(a, before));
 }
 
 TEST(FormulaArena, Reals) {
@@ -462,8 +517,8 @@ TEST(FormulaArena, Print) {
   EXPECT_EQ(actual,
     "% (var ak_x:Z ∧ \n"
     "% var ak_s:S(Z) ∧ \n"
-    "% (ak_x ≤ 536870911) ∧ \n"
-    "% (ak_x ≥ -536870913) ∧ \n"
+    "% (ak_x ≤ 268435455) ∧ \n"
+    "% (ak_x ≥ -268435457) ∧ \n"
     "% (ak_x ∈ {[1..3], 7}) ∧ \n"
     "% (int2real(ak_x) ≤. [1.25000000000000000000000000000000000000000000000000..1.50000000000000000000000000000000000000000000000000]) ∧ \n"
     "% (ak_b ⇔ (true ∨ ¬(ak_c))) ∧ \n"
