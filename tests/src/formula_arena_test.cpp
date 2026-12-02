@@ -116,8 +116,11 @@ TEST(FormulaArena, Applications) {
   EXPECT_FALSE(is_builtin(a.op(search)));
   EXPECT_EQ(a.op(search), SymID("search"));
   EXPECT_EQ(a.arity(input_order), 0);
-  EXPECT_TRUE(T(a, search).is(T::ESeq));
+  // Built-in and extended symbols are both applications.
+  EXPECT_TRUE(T(a, search).is(T::Seq));
+  EXPECT_FALSE(T(a, search).is_builtin());
   EXPECT_TRUE(T(a, eq).is(T::Seq));
+  EXPECT_TRUE(T(a, eq).is_builtin());
 }
 
 TEST(FormulaArena, Flattening) {
@@ -192,7 +195,8 @@ TEST(FormulaArena, ArityLimit) {
 TEST(FormulaArenaDeathTest, PreconditionsAreChecked) {
   Arena a;
   Ref search = a.make(SymID("death_search"), {});
-  EXPECT_DEATH(T(a, search).sig(), "");
+  // An extended symbol has a `Sig`, but no built-in notation.
+  EXPECT_DEATH(string_of_sig(T(a, search).sig()), "");
   EXPECT_DEATH(Ref::small_int(logic_int(Ref::MAX_INT) + 1), "");
   S deep(S::Int);
   for(int i = 0; i < Arena::MAX_SORT_DEPTH; ++i) {
@@ -388,18 +392,52 @@ TEST(Term, Accessors) {
   EXPECT_EQ(add.seq(2).sig(), ZMUL);
   // Extended symbols.
   T search = f.seq(8);
-  ASSERT_TRUE(search.is(T::ESeq));
+  ASSERT_TRUE(search.is(T::Seq));
   EXPECT_FALSE(search.is_builtin());
-  EXPECT_EQ(search.esig().str(), "search");
-  ASSERT_EQ(search.eseq().size(), 3);
-  EXPECT_TRUE(search.eseq(0).is(T::ESeq));
-  EXPECT_EQ(search.eseq(0).arity(), 0);
-  EXPECT_TRUE(search.eseq(2).is_variable());
+  EXPECT_EQ(search.op().str(), "search");
+  ASSERT_EQ(search.seq().size(), 3);
+  EXPECT_TRUE(search.seq(0).is(T::Seq));
+  EXPECT_FALSE(search.seq(0).is_builtin());
+  EXPECT_EQ(search.seq(0).arity(), 0);
+  EXPECT_TRUE(search.seq(2).is_variable());
   // Unary predicate and the empty set.
   EXPECT_TRUE(f.seq(9).is_unary());
   EXPECT_EQ(f.seq(9).sig(), MINIMIZE);
   ASSERT_TRUE(f.seq(10).seq(1).is(T::S));
   EXPECT_EQ(f.seq(10).seq(1).s().size(), 0);
+}
+
+/** An extended symbol is an application like a built-in one, with a `Sig` that is equal to no enumerator and on which the predicates of the signature are false. */
+TEST(Term, ExtendedSymbols) {
+  T foo = app("foo", {var("x"), z(3)});
+  ASSERT_TRUE(foo.is(T::Seq));
+  EXPECT_FALSE(foo.is_builtin());
+  EXPECT_EQ(foo.op().str(), "foo");
+  EXPECT_EQ(foo.sig(), sig_of(foo.op()));
+  EXPECT_EQ(sym_of(foo.sig()), foo.op());
+  EXPECT_FALSE(is_builtin(foo.sig()));
+  for(int i = 0; i <= MINIMIZE; ++i) {
+    EXPECT_NE(foo.sig(), static_cast<Sig>(i));
+  }
+  // Two arguments, but not a built-in operation.
+  EXPECT_EQ(foo.arity(), 2);
+  EXPECT_FALSE(foo.is_binary());
+  EXPECT_FALSE(app("foo", {var("x")}).is_unary());
+  // Its sort is unknown, even when the sort of an argument is known.
+  EXPECT_FALSE(foo.sort().has_value());
+  // The predicates of the signature are false on it.
+  Sig s = foo.sig();
+  EXPECT_FALSE(is_logical(s));
+  EXPECT_FALSE(is_predicate(s));
+  EXPECT_FALSE(is_associative(s));
+  EXPECT_FALSE(is_commutative(s));
+  EXPECT_FALSE(is_z_arith(s) || is_r_arith(s) || is_conversion(s));
+  EXPECT_FALSE(is_division(s) || is_modulo(s));
+  EXPECT_FALSE(is_arithmetic_comparison(s) || is_polymorphic_comparison(s));
+  EXPECT_FALSE(result_sort_of<standard_allocator>(s).has_value());
+  EXPECT_FALSE(foo.is_logical());
+  EXPECT_FALSE(foo.is_predicate());
+  EXPECT_FALSE(foo.is_comparison());
 }
 
 TEST(FormulaArena, StructuralEquality) {

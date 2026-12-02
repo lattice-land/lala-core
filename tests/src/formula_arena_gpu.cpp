@@ -20,7 +20,7 @@ __device__ void visit(const T& t, long long& sum, int& vars) {
   else if(t.is(T::LV)) {
     ++vars;
   }
-  else if(t.is(T::Seq) || t.is(T::ESeq)) {
+  else if(t.is(T::Seq)) {
     for(size_t i = 0; i < t.arity(); ++i) {
       visit(t.seq(i), sum, vars);
     }

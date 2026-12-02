@@ -136,6 +136,15 @@ TEST(Algorithm, TernaryForm) {
   on(binary(var("x"), ZNEQ, z(4)), [](const auto& f) {
     EXPECT_FALSE(is_extended_ternary_form(f));
   });
+  // An extended symbol has the shape of a unary or ternary constraint, but its meaning is unknown.
+  on(app("foo", {var("x"), z(4)}), [](const auto& f) {
+    EXPECT_FALSE(is_extended_ternary_form(f));
+    EXPECT_EQ(num_tcn_constraints(f), 0);
+  });
+  on(binary(var("x"), ZEQ, app("foo", {var("y"), var("z")})), [](const auto& f) {
+    EXPECT_FALSE(is_tnf(f));
+    EXPECT_FALSE(is_extended_ternary_form(f));
+  });
   on(var("__CONSTANT_m7"), [](const auto& f) {
     EXPECT_TRUE(is_constant_var(f));
     EXPECT_EQ(value_of_constant(f), -7);

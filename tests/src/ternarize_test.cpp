@@ -192,7 +192,7 @@ TEST(Ternarize, Form) {
     ternarize_into(a, with_decls(gen.bool_term(3)), {0, 1, 2});
     for(Ref r : a.roots()) {
       T c(a, r);
-      bool allowed = is_extended_ternary_form(c) || c.is(T::ESeq) || c.is(T::B)
+      bool allowed = is_extended_ternary_form(c) || (c.is(T::Seq) && !c.is_builtin()) || c.is(T::B)
         || (c.is(T::Seq) && (c.sig() == MINIMIZE || c.sig() == MAXIMIZE || c.sig() == IN))
         || num_vars(c) == 0
         || (c.is_binary() && c.sig() == ZEQ && c.seq(0).is_variable() && c.seq(1).is_binary() && c.seq(1).sig() == IN);

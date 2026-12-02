@@ -13,19 +13,6 @@ namespace lala {
 
 /* The read-only functions are templated on the formula `F`, a `Term` of a `FormulaArena` (they only use its accessors). */
 
-namespace impl {
-  /** The children of an application of a built-in (`Seq`) or extended (`ESeq`) symbol. */
-  template <class F>
-  CUDA decltype(auto) children_of(const F& f) {
-    if(f.is(F::Seq)) {
-      return f.seq();
-    }
-    else {
-      return f.eseq();
-    }
-  }
-}
-
 /** \return `true` if the formula `f` has the shape `variable <sig> constant`. */
 template<class F>
 CUDA NI bool is_v_op_constant(const F& f, Sig sig) {
@@ -119,9 +106,8 @@ namespace impl {
       case F::E:
       case F::LV:
         return f;
-      case F::Seq:
-      case F::ESeq: {
-        const auto& children = children_of(f);
+      case F::Seq: {
+        const auto& children = f.seq();
         for(int i = 0; i < children.size(); ++i) {
           auto v = first_var(children[i]);
           if(v.has_value()) {
@@ -136,7 +122,7 @@ namespace impl {
 
   template<class F>
   CUDA NI int num_vars_in_seq(const F& f) {
-    const auto& children = children_of(f);
+    const auto& children = f.seq();
     int total = 0;
     for(int i = 0; i < children.size(); ++i) {
       total += num_vars(children[i]);
@@ -149,7 +135,7 @@ namespace impl {
 
   template<class F>
   CUDA NI int num_qf_vars_in_seq(const F& f) {
-    const auto& children = children_of(f);
+    const auto& children = f.seq();
     int total = 0;
     for(int i = 0; i < children.size(); ++i) {
       total += num_qf_vars(children[i]);
@@ -161,8 +147,7 @@ namespace impl {
   CUDA NI int num_qf_vars(const F& f) {
     switch(f.index()) {
       case F::E: return 1;
-      case F::Seq:
-      case F::ESeq: return num_qf_vars_in_seq(f);
+      case F::Seq: return num_qf_vars_in_seq(f);
       default: return 0;
     }
   }
@@ -177,15 +162,14 @@ namespace impl {
       case F::E:
       case F::LV:
         return ++count == nvars;
-      case F::Seq:
-      case F::ESeq: return has_n_vars_in_seq(f, nvars, count);
+      case F::Seq: return has_n_vars_in_seq(f, nvars, count);
       default: return count == nvars;
     }
   }
 
   template<class F>
   CUDA NI bool has_n_vars_in_seq(const F& f, int nvars, int& count) {
-    const auto& children = children_of(f);
+    const auto& children = f.seq();
     for(int i = 0; i < children.size(); ++i) {
       has_n_vars(children[i], nvars, count);
       if(count > nvars) {
@@ -212,8 +196,7 @@ CUDA NI int num_vars(const F& f)
     case F::E:
     case F::LV:
       return 1;
-    case F::Seq:
-    case F::ESeq: return impl::num_vars_in_seq(f);
+    case F::Seq: return impl::num_vars_in_seq(f);
     default: return 0;
   }
 }
@@ -444,8 +427,7 @@ size_t analyze_formula(const F& f, FormulaStatistics& stats, bool reified_contex
     case F::Z:
     case F::R:
     case F::S:
-    case F::B:
-    case F::ESeq: return 0;
+    case F::B: return 0;
     case F::E: {
       stats.num_vars++;
       return 0;
@@ -455,6 +437,10 @@ size_t analyze_formula(const F& f, FormulaStatistics& stats, bool reified_contex
       return 1;
     }
     case F::Seq: {
+      // Extended symbols (e.g., search annotations) are not constraints.
+      if(!f.is_builtin()) {
+        return 0;
+      }
       if(!reified_context) {
         if(f.sig() == AND) {
           size_t occ_vars = 0;

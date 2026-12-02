@@ -81,7 +81,7 @@ private:
   }
 
   static std::string name_of(const F& f) {
-    return f.is(F::Seq) ? std::string(string_of_sig_txt(f.sig())) : std::string("<extended symbol>");
+    return f.is(F::Seq) && f.is_builtin() ? std::string(string_of_sig_txt(f.sig())) : std::string("<extended symbol>");
   }
 
   static sort_type make_sort(typename sort_type::Tag tag) { return sort_type(tag); }
@@ -264,8 +264,13 @@ public:
         return {};
       }
       case F::E: return SortInfo(make_sort(sort_type::Bool));
-      case F::ESeq: return SortInfo(make_sort(sort_type::Bool)); // Extended symbols (e.g., search annotations) are opaque.
-      case F::Seq: return infer_seq(f);
+      case F::Seq: {
+        // Extended symbols (e.g., search annotations) are opaque.
+        if(!f.is_builtin()) {
+          return SortInfo(make_sort(sort_type::Bool));
+        }
+        return infer_seq(f);
+      }
       default:
         error(f, "Unknown kind of formula.");
         return {};

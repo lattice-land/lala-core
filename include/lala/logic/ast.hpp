@@ -90,8 +90,13 @@ public:
   There are several use-cases of modulus and division:
     * If you write a constraint model, you probably want to use euclidean division and modulus (ZEDIV, ZEMOD) as this is the most "mathematical" definition.
     * If you intend to model the semantics of a programming language, you should use the same kind of division as the one present in your programming language (most likely truncated division).
+
+  A `Sig` is the identifier of any function or predicate symbol in the `SymbolTable` (see `NUM_BUILTIN_SYMBOLS`).
+  The enumerators are the built-in symbols, whose meaning is known.
+  Any other value is an extended symbol (e.g., the search annotation `search`), whose meaning is left to the abstract domains: it is equal to no enumerator, and the predicates below (`is_logical`, `is_predicate`, ...) are false on it.
+  The underlying type is fixed, so that every identifier is a valid value of `Sig`.
  */
-enum Sig {
+enum Sig : int {
   ///@{
   ZNEG, ZABS, ///< Unary integer arithmetic function symbols.
   ZADD, ZSUB, ZMUL, ZPOW, ZMIN, ZMAX, ///< Binary integer arithmetic function symbols. The exponent of `ZPOW` must be positive.
@@ -126,6 +131,11 @@ enum Sig {
 };
 
 static_assert(NUM_BUILTIN_SYMBOLS == MINIMIZE + 1, "The identifiers reserved for the built-in symbols in the `SymbolTable` must match `Sig`.");
+
+/** \return `true` if `sig` is a built-in symbol (one of the enumerators of `Sig`), `false` for an extended symbol. */
+CUDA constexpr inline bool is_builtin(Sig sig) {
+  return sig >= 0 && sig < NUM_BUILTIN_SYMBOLS;
+}
 
 /** Pretty-printing of the symbols. Integer symbols and polymorphic comparisons use the usual notation, while real symbols are suffixed by a dot when the integer symbol has the same notation (e.g., `+` and `+.`). */
 CUDA NI inline const char* string_of_sig(Sig sig) {

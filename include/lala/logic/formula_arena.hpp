@@ -32,20 +32,19 @@
 
 namespace lala {
 
-/** \return `true` if `op` is a built-in function or predicate symbol (`Sig`), `false` for an extended symbol. */
-CUDA constexpr inline bool is_builtin(SymID op) {
-  return op.id() >= 0 && op.id() < NUM_BUILTIN_SYMBOLS;
-}
-
-/** The symbol of a built-in function or predicate: its identifier is its `Sig` value (see `NUM_BUILTIN_SYMBOLS`). */
+/** The symbol of a function or predicate: its identifier is its `Sig` value (see `NUM_BUILTIN_SYMBOLS`). */
 CUDA constexpr inline SymID sym_of(Sig sig) {
   return SymID::from_id(static_cast<int>(sig));
 }
 
-/** \pre `is_builtin(op)`. */
+/** The `Sig` of the symbol `op`: one of the enumerators for a built-in symbol, and another value for an extended symbol. */
 CUDA constexpr inline Sig sig_of(SymID op) {
-  assert(is_builtin(op));
   return static_cast<Sig>(op.id());
+}
+
+/** \return `true` if `op` is a built-in function or predicate symbol (`Sig`), `false` for an extended symbol. */
+CUDA constexpr inline bool is_builtin(SymID op) {
+  return is_builtin(sig_of(op));
 }
 
 /** A reference to a term, 32 bits: a 2-bit tag (low bits) and a 30-bit payload.
@@ -703,8 +702,7 @@ public:
   static constexpr size_t S = R + 1;
   static constexpr size_t LV = S + 1;
   static constexpr size_t E = LV + 1;
-  static constexpr size_t Seq = E + 1;   ///< An application of a built-in symbol.
-  static constexpr size_t ESeq = Seq + 1; ///< An application of an extended symbol.
+  static constexpr size_t Seq = E + 1;   ///< An application of a symbol, built-in or extended (see `is_builtin`).
 
   /** The children of an application, as terms. */
   class Children {
@@ -751,7 +749,7 @@ public:
       case Ref::NODE: break;
     }
     switch(arena_.kind(ref_)) {
-      case NodeKind::APP: return ::lala::is_builtin(arena_.op(ref_)) ? Seq : ESeq;
+      case NodeKind::APP: return Seq;
       case NodeKind::SET: return S;
       case NodeKind::EXISTS: return E;
       case NodeKind::BIG_INT: return Z;
@@ -766,26 +764,25 @@ public:
   CUDA logic_int to_z() const { assert(is(B) || is(Z)); return is(B) ? (b() ? 1 : 0) : z(); }
   CUDA bool is_constant() const { return is(B) || is(Z) || is(R) || is(S); }
   CUDA bool is_variable() const { return is(LV); }
-  CUDA bool is_unary() const { return is(Seq) && arity() == 1; }
-  CUDA bool is_binary() const { return is(Seq) && arity() == 2; }
+  /** An application of a built-in symbol to one argument: its callers dispatch on the meaning of the symbol. */
+  CUDA bool is_unary() const { return is(Seq) && is_builtin() && arity() == 1; }
+  /** An application of a built-in symbol to two arguments: its callers dispatch on the meaning of the symbol. */
+  CUDA bool is_binary() const { return is(Seq) && is_builtin() && arity() == 2; }
 
   CUDA logic_bool b() const { return ref_.boolean(); }
   CUDA logic_int z() const { return arena_.int_value(ref_); }
   CUDA logic_real r() const { return arena_.real(ref_); }
   CUDA SymID lv() const { return ref_.var(); }
 
-  /** APP: the operator, built-in or extended. */
+  /** \pre `is(Seq)`: the operator, built-in or extended, as a symbol (e.g., to read its name). */
   CUDA SymID op() const { return arena_.op(ref_); }
+  /** \pre `is(Seq)`: `true` if the operator is a built-in symbol, whose meaning is known. */
   CUDA bool is_builtin() const { return ::lala::is_builtin(op()); }
-  /** \pre `is(Seq)`. */
+  /** \pre `is(Seq)`: the operator as a `Sig`. An extended symbol is equal to no enumerator of `Sig`. */
   CUDA Sig sig() const { return sig_of(op()); }
-  /** \pre `is(ESeq)`: the extended symbol. */
-  CUDA SymID esig() const { assert(is(ESeq)); return op(); }
   CUDA size_t arity() const { return arena_.arity(ref_); }
   CUDA Children seq() const { return Children(arena_, arena_.children(ref_)); }
   CUDA this_type seq(size_t i) const { return this_type(arena_, arena_.child(ref_, i)); }
-  CUDA Children eseq() const { return seq(); }
-  CUDA this_type eseq(size_t i) const { return seq(i); }
 
   CUDA SymID exists_var() const { return arena_.exists_var(ref_); }
   Sort<Allocator> exists_sort() const { return arena_.exists_sort(ref_); }
@@ -815,6 +812,10 @@ public:
       }
       case E: return exists_sort();
       case Seq: {
+        // The sort of an extended symbol is unknown.
+        if(!is_builtin()) {
+          break;
+        }
         auto res = result_sort_of<Allocator>(sig());
         if(res.has_value()) {
           return res;

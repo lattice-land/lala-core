@@ -40,7 +40,8 @@ namespace impl {
   }
 
   inline bool is_ternary_op(Sig sig) {
-    return sig == ZMAX || sig == ZMIN || sig == ZEQ || sig == ZLEQ || (!is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig) && !is_conversion(sig));
+    return sig == ZMAX || sig == ZMIN || sig == ZEQ || sig == ZLEQ
+      || (is_builtin(sig) && !is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig) && !is_conversion(sig));
   }
 }
 
