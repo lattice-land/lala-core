@@ -26,69 +26,69 @@ namespace {
   }
 }
 
-/* --- Ref --- */
+/* --- Term --- */
 
-TEST(Ref, InlineIntegers) {
+TEST(Term, InlineIntegers) {
   for(logic_int v : {logic_int(0), logic_int(1), logic_int(-1), logic_int(42), logic_int(-42),
-                     logic_int(Ref::MIN_INT), logic_int(Ref::MAX_INT), logic_int(Ref::MIN_INT + 1), logic_int(Ref::MAX_INT - 1)}) {
-    ASSERT_TRUE(Ref::fits_inline(v));
-    Ref r = Ref::small_int(v);
+                     logic_int(Term::MIN_INT), logic_int(Term::MAX_INT), logic_int(Term::MIN_INT + 1), logic_int(Term::MAX_INT - 1)}) {
+    ASSERT_TRUE(Term::fits_inline(v));
+    Term r = Term::small_int(v);
     EXPECT_TRUE(r.is_small_int());
     EXPECT_FALSE(r.is_block() || r.is_var() || r.is_bool());
     EXPECT_EQ(r.small_int_value(), v);
   }
-  EXPECT_FALSE(Ref::fits_inline(logic_int(Ref::MAX_INT) + 1));
-  EXPECT_FALSE(Ref::fits_inline(logic_int(Ref::MIN_INT) - 1));
+  EXPECT_FALSE(Term::fits_inline(logic_int(Term::MAX_INT) + 1));
+  EXPECT_FALSE(Term::fits_inline(logic_int(Term::MIN_INT) - 1));
 }
 
-TEST(Ref, BooleansVariablesAndDefault) {
-  EXPECT_TRUE(Ref::boolean(true).boolean());
-  EXPECT_FALSE(Ref::boolean(false).boolean());
-  EXPECT_NE(Ref::boolean(true), Ref::boolean(false));
-  EXPECT_EQ(Ref(), Ref::boolean(true));
+TEST(Term, BooleansVariablesAndDefault) {
+  EXPECT_TRUE(Term::boolean(true).boolean());
+  EXPECT_FALSE(Term::boolean(false).boolean());
+  EXPECT_NE(Term::boolean(true), Term::boolean(false));
+  EXPECT_EQ(Term(), Term::boolean(true));
   SymID x("formula_arena_test_x");
-  EXPECT_EQ(Ref::var(x).var(), x);
-  EXPECT_TRUE(Ref::var(x).is_var());
-  // The largest identifier that fits in a reference.
-  SymID big = SymID::from_id(static_cast<int>(Ref::MAX_PAYLOAD));
-  EXPECT_EQ(Ref::var(big).var(), big);
-  // A Boolean, an integer and a variable with the same payload are different references.
-  EXPECT_NE(Ref::boolean(true), Ref::small_int(1));
-  EXPECT_NE(Ref::small_int(1), Ref::var(SymID::from_id(1)));
+  EXPECT_EQ(Term::var(x).var(), x);
+  EXPECT_TRUE(Term::var(x).is_var());
+  // The largest identifier that fits in a `Term`.
+  SymID big = SymID::from_id(static_cast<int>(Term::MAX_PAYLOAD));
+  EXPECT_EQ(Term::var(big).var(), big);
+  // A Boolean, an integer and a variable with the same payload are different terms.
+  EXPECT_NE(Term::boolean(true), Term::small_int(1));
+  EXPECT_NE(Term::small_int(1), Term::var(SymID::from_id(1)));
 }
 
 /** Every reference holds the kind of its term: 3 bits of kind and 29 bits of payload. */
-TEST(Ref, Kinds) {
-  EXPECT_EQ(Ref::MAX_INT, (1 << 28) - 1);
-  EXPECT_EQ(Ref::MIN_INT, -(1 << 28));
-  EXPECT_EQ(Ref::MAX_PAYLOAD, (1u << 29) - 1);
-  EXPECT_EQ(Ref::boolean(true).kind(), TermKind::BOOL);
-  EXPECT_EQ(Ref::small_int(-3).kind(), TermKind::INT);
-  EXPECT_EQ(Ref::var(SymID("kinds_x")).kind(), TermKind::VAR);
+TEST(Term, Kinds) {
+  EXPECT_EQ(Term::MAX_INT, (1 << 28) - 1);
+  EXPECT_EQ(Term::MIN_INT, -(1 << 28));
+  EXPECT_EQ(Term::MAX_PAYLOAD, (1u << 29) - 1);
+  EXPECT_EQ(Term::boolean(true).kind(), TermKind::BOOL);
+  EXPECT_EQ(Term::small_int(-3).kind(), TermKind::INT);
+  EXPECT_EQ(Term::var(SymID("kinds_x")).kind(), TermKind::VAR);
   Arena a;
-  Ref x = Ref::var(SymID("kinds_x"));
-  EXPECT_EQ(a.make_int(Ref::MAX_INT).kind(), TermKind::INT);
+  Term x = Term::var(SymID("kinds_x"));
+  EXPECT_EQ(a.make_int(Term::MAX_INT).kind(), TermKind::INT);
   EXPECT_EQ(a.make_int(logic_int(1) << 28).kind(), TermKind::BIG_INT);
-  EXPECT_EQ(a.make_int(logic_int(Ref::MIN_INT) - 1).kind(), TermKind::BIG_INT);
+  EXPECT_EQ(a.make_int(logic_int(Term::MIN_INT) - 1).kind(), TermKind::BIG_INT);
   EXPECT_EQ(a.make_real(1.0, 2.0).kind(), TermKind::REAL);
-  EXPECT_EQ(a.make_set({Ref::small_int(1), Ref::small_int(2)}).kind(), TermKind::SET);
+  EXPECT_EQ(a.make_set({Term::small_int(1), Term::small_int(2)}).kind(), TermKind::SET);
   EXPECT_EQ(a.make_exists(SymID("kinds_x"), S(S::Int)).kind(), TermKind::EXISTS);
   EXPECT_EQ(a.make(sig::ZADD, {x, x}).kind(), TermKind::APP);
-  for(Ref r : {Ref::boolean(false), Ref::small_int(0), x}) {
+  for(Term r : {Term::boolean(false), Term::small_int(0), x}) {
     EXPECT_FALSE(r.is_block());
   }
   for(TermKind k : {TermKind::BIG_INT, TermKind::REAL, TermKind::SET, TermKind::EXISTS, TermKind::APP}) {
     // The offset is stored in 8-byte units: an arena of up to 4 GiB is addressable (checked on the encoding, without allocating).
-    Ref beyond_2gib = Ref::block(k, size_t(1) << 29);
+    Term beyond_2gib = Term::block(k, size_t(1) << 29);
     EXPECT_TRUE(beyond_2gib.is_block());
     EXPECT_EQ(beyond_2gib.kind(), k);
     EXPECT_EQ(beyond_2gib.offset(), size_t(1) << 29);
-    EXPECT_EQ(Ref::block(k, Ref::MAX_OFFSET).offset(), Ref::MAX_OFFSET);
+    EXPECT_EQ(Term::block(k, Term::MAX_OFFSET).offset(), Term::MAX_OFFSET);
   }
-  EXPECT_EQ((Ref::MAX_OFFSET + 2) * sizeof(Ref), size_t(1) << 32);
+  EXPECT_EQ((Term::MAX_OFFSET + 2) * sizeof(Term), size_t(1) << 32);
 }
 
-TEST(Ref, BuiltinSymbols) {
+TEST(Term, BuiltinSymbols) {
   // The built-in symbols are the identifiers 0..NUM_BUILTIN_SYMBOLS-1, in the order of their declaration.
   EXPECT_EQ(sig::ZNEG.id(), 0);
   EXPECT_EQ(sig::MINIMIZE.id(), NUM_BUILTIN_SYMBOLS - 1);
@@ -118,15 +118,15 @@ TEST(Ref, BuiltinSymbols) {
 
 TEST(FormulaArena, BigIntegers) {
   Arena a;
-  for(logic_int v : {logic_int(Ref::MAX_INT) + 1, logic_int(Ref::MIN_INT) - 1,
+  for(logic_int v : {logic_int(Term::MAX_INT) + 1, logic_int(Term::MIN_INT) - 1,
                      std::numeric_limits<logic_int>::max(), std::numeric_limits<logic_int>::min(), logic_int(1) << 40}) {
-    Ref r = a.make_int(v);
+    Term r = a.make_int(v);
     EXPECT_TRUE(r.is_block());
     EXPECT_TRUE(a.is_int(r));
     EXPECT_EQ(a.int_value(r), v);
     EXPECT_EQ(r.kind(), TermKind::BIG_INT);
   }
-  Ref small = a.make_int(7);
+  Term small = a.make_int(7);
   EXPECT_TRUE(small.is_small_int());
   EXPECT_EQ(a.int_value(small), 7);
 }
@@ -134,14 +134,14 @@ TEST(FormulaArena, BigIntegers) {
 /** Blocks start on an 8-byte boundary: an application with an odd number of children is followed by one padding word. */
 TEST(FormulaArena, Padding) {
   Arena a;
-  Ref x = Ref::var(SymID("pad_x"));
-  Ref neg = a.make(sig::NOT, {x});
+  Term x = Term::var(SymID("pad_x"));
+  Term neg = a.make(sig::NOT, {x});
   EXPECT_EQ(a.bytes(), 16);                 // 2 + 1 words, padded to 4.
-  Ref sum = a.make(sig::ZADD, {x, x, x}, false);
+  Term sum = a.make(sig::ZADD, {x, x, x}, false);
   EXPECT_EQ(a.bytes(), 16 + 24);            // 2 + 3 words, padded to 6.
-  Ref eq = a.make(sig::ZEQ, {neg, sum});
+  Term eq = a.make(sig::ZEQ, {neg, sum});
   EXPECT_EQ(a.bytes(), 16 + 24 + 16);       // 2 + 2 words, no padding.
-  for(Ref r : {neg, sum, eq}) {
+  for(Term r : {neg, sum, eq}) {
     EXPECT_EQ(r.offset() % 2, 0);
   }
   EXPECT_EQ(a.arity(neg), 1);
@@ -158,52 +158,52 @@ TEST(FormulaArena, Padding) {
 /** Reading a term through the arena: the variadic `child`, the intervals of a set, and the accessors on the kind and the value of a term. */
 TEST(FormulaArena, Navigation) {
   Arena a;
-  Ref x = Ref::var(SymID("nav_x"));
-  Ref y = Ref::var(SymID("nav_y"));
-  Ref big = a.make_int(logic_int(1) << 40);
-  Ref set = a.make_set({Ref::small_int(1), Ref::small_int(3), big, big});
+  Term x = Term::var(SymID("nav_x"));
+  Term y = Term::var(SymID("nav_y"));
+  Term big = a.make_int(logic_int(1) << 40);
+  Term set = a.make_set({Term::small_int(1), Term::small_int(3), big, big});
   // (x + y * 3 <= 7) /\ (x in {1..3, 2^40})
-  Ref le = a.make(sig::ZLEQ, {a.make(sig::ZADD, {x, a.make(sig::ZMUL, {y, Ref::small_int(3)})}), Ref::small_int(7)});
-  Ref f = a.make(sig::AND, {le, a.make(sig::IN, {x, set})});
+  Term le = a.make(sig::ZLEQ, {a.make(sig::ZADD, {x, a.make(sig::ZMUL, {y, Term::small_int(3)})}), Term::small_int(7)});
+  Term f = a.make(sig::AND, {le, a.make(sig::IN, {x, set})});
   EXPECT_EQ(a.child(f, 0), le);
   EXPECT_EQ(a.child(f, 0, 0, 0), x);
-  EXPECT_EQ(a.child(f, 0, 0, 1, 1), Ref::small_int(3));
+  EXPECT_EQ(a.child(f, 0, 0, 1, 1), Term::small_int(3));
   EXPECT_EQ(a.child(f, 0, 0, 1), a.child(a.child(a.child(f, 0), 0), 1));
   EXPECT_EQ(a.child(f, 1, 1), set);
   // The intervals of a set.
   SetIntervals itvs = a.set_intervals(set);
   ASSERT_EQ(itvs.size(), 2);
   EXPECT_FALSE(itvs.empty());
-  EXPECT_EQ(battery::get<0>(itvs[0]), Ref::small_int(1));
-  EXPECT_EQ(battery::get<1>(itvs[0]), Ref::small_int(3));
+  EXPECT_EQ(battery::get<0>(itvs[0]), Term::small_int(1));
+  EXPECT_EQ(battery::get<1>(itvs[0]), Term::small_int(3));
   EXPECT_EQ(a.int_value(battery::get<0>(itvs[1])), logic_int(1) << 40);
-  EXPECT_TRUE(a.set_intervals(a.make_set(battery::span<const Ref>())).empty());
+  EXPECT_TRUE(a.set_intervals(a.make_set(battery::span<const Term>())).empty());
   // Applications.
   EXPECT_TRUE(a.is_builtin(le));
   EXPECT_TRUE(a.is_binary(le));
   EXPECT_FALSE(a.is_unary(le));
   EXPECT_TRUE(a.is_unary(a.make(sig::NOT, {x})));
-  Ref search = a.make(SymID("search"), {x, y});
+  Term search = a.make(SymID("search"), {x, y});
   EXPECT_FALSE(a.is_builtin(search));
   EXPECT_FALSE(a.is_binary(search));
   EXPECT_FALSE(a.is_builtin(x));
   // Constants and truth values.
-  for(Ref c : {Ref::boolean(true), Ref::small_int(0), big, set, a.make_real(1.0, 1.0)}) {
+  for(Term c : {Term::boolean(true), Term::small_int(0), big, set, a.make_real(1.0, 1.0)}) {
     EXPECT_TRUE(a.is_constant(c));
   }
   EXPECT_FALSE(a.is_constant(x));
   EXPECT_FALSE(a.is_constant(le));
-  EXPECT_TRUE(a.is_true(Ref::boolean(true)));
-  EXPECT_TRUE(a.is_true(Ref::small_int(-2)));
+  EXPECT_TRUE(a.is_true(Term::boolean(true)));
+  EXPECT_TRUE(a.is_true(Term::small_int(-2)));
   EXPECT_TRUE(a.is_true(big));
-  EXPECT_TRUE(a.is_false(Ref::boolean(false)));
-  EXPECT_TRUE(a.is_false(Ref::small_int(0)));
+  EXPECT_TRUE(a.is_false(Term::boolean(false)));
+  EXPECT_TRUE(a.is_false(Term::small_int(0)));
   EXPECT_FALSE(a.is_true(x) || a.is_false(x));
-  EXPECT_EQ(a.to_z(Ref::boolean(true)), 1);
-  EXPECT_EQ(a.to_z(Ref::boolean(false)), 0);
+  EXPECT_EQ(a.to_z(Term::boolean(true)), 1);
+  EXPECT_EQ(a.to_z(Term::boolean(false)), 0);
   EXPECT_EQ(a.to_z(big), logic_int(1) << 40);
   // Existentials and sorts.
-  Ref e = a.make_exists(SymID("nav_s"), S(S::Set, S(S::Int)));
+  Term e = a.make_exists(SymID("nav_s"), S(S::Set, S(S::Int)));
   Arena::Existential ex = a.exists(e);
   EXPECT_EQ(battery::get<0>(ex), SymID("nav_s"));
   EXPECT_EQ(battery::get<1>(ex), S(S::Set, S(S::Int)));
@@ -217,7 +217,7 @@ TEST(FormulaArena, Navigation) {
 
 TEST(FormulaArena, Reals) {
   Arena a;
-  Ref r = a.make_real(0.1, 0.30000000000000004);
+  Term r = a.make_real(0.1, 0.30000000000000004);
   EXPECT_TRUE(a.is_real(r));
   EXPECT_EQ(battery::get<0>(a.real(r)), 0.1);
   EXPECT_EQ(battery::get<1>(a.real(r)), 0.30000000000000004);
@@ -226,10 +226,10 @@ TEST(FormulaArena, Reals) {
 
 TEST(FormulaArena, Applications) {
   Arena a;
-  Ref x = Ref::var(SymID("fa_x"));
-  Ref y = Ref::var(SymID("fa_y"));
-  Ref sum = a.make(sig::ZADD, {x, y});
-  Ref eq = a.make(sig::ZEQ, {x, sum});
+  Term x = Term::var(SymID("fa_x"));
+  Term y = Term::var(SymID("fa_y"));
+  Term sum = a.make(sig::ZADD, {x, y});
+  Term eq = a.make(sig::ZEQ, {x, sum});
   EXPECT_TRUE(a.is_app_of(eq, sig::ZEQ));
   EXPECT_EQ(a.arity(eq), 2);
   EXPECT_EQ(a.child(eq, 0), x);
@@ -238,8 +238,8 @@ TEST(FormulaArena, Applications) {
   // `x = y + z`-like constraint: two blocks of 16 bytes.
   EXPECT_EQ(a.bytes(), 32);
   // Extended symbols, including nullary ones.
-  Ref input_order = a.make(SymID("input_order"), {});
-  Ref search = a.make(SymID("search"), {input_order, x, y});
+  Term input_order = a.make(SymID("input_order"), {});
+  Term search = a.make(SymID("search"), {input_order, x, y});
   EXPECT_FALSE(is_builtin(a.op(search)));
   EXPECT_EQ(a.op(search), SymID("search"));
   EXPECT_EQ(a.arity(input_order), 0);
@@ -252,25 +252,25 @@ TEST(FormulaArena, Applications) {
 
 TEST(FormulaArena, Flattening) {
   Arena a;
-  Ref x = Ref::var(SymID("fl_x"));
-  Ref y = Ref::var(SymID("fl_y"));
-  Ref z = Ref::var(SymID("fl_z"));
-  Ref inner = a.make(sig::AND, {y, z});
-  Ref f = a.make(sig::AND, {x, inner});
+  Term x = Term::var(SymID("fl_x"));
+  Term y = Term::var(SymID("fl_y"));
+  Term z = Term::var(SymID("fl_z"));
+  Term inner = a.make(sig::AND, {y, z});
+  Term f = a.make(sig::AND, {x, inner});
   ASSERT_EQ(a.arity(f), 3);
   EXPECT_EQ(a.child(f, 1), y);
   EXPECT_EQ(a.child(f, 2), z);
   EXPECT_EQ(a.arity(a.make(sig::AND, {x, inner}, false)), 2);
   EXPECT_EQ(a.arity(a.make(sig::OR, {x, inner})), 2);   // Different symbol.
-  Ref sub = a.make(sig::ZSUB, {x, y});
+  Term sub = a.make(sig::ZSUB, {x, y});
   EXPECT_EQ(a.arity(a.make(sig::ZSUB, {sub, z})), 2);    // Not associative.
-  Ref ext = a.make(SymID("fl_ext"), {x, y});
+  Term ext = a.make(SymID("fl_ext"), {x, y});
   EXPECT_EQ(a.arity(a.make(SymID("fl_ext"), {ext, z})), 2); // Extended symbols are never merged.
 }
 
 TEST(FormulaArena, Sets) {
   Arena a;
-  Ref s = a.make_set({a.make_int(1), a.make_int(3), a.make_int(5), a.make_int(5)});
+  Term s = a.make_set({a.make_int(1), a.make_int(3), a.make_int(5), a.make_int(5)});
   EXPECT_TRUE(a.is_set(s));
   EXPECT_EQ(a.arity(s), 2);
   ASSERT_EQ(a.children(s).size(), 4);
@@ -280,8 +280,8 @@ TEST(FormulaArena, Sets) {
   EXPECT_EQ(a.int_value(battery::get<1>(itvs[0])), 3);
   EXPECT_EQ(a.int_value(battery::get<0>(itvs[1])), 5);
   // A set of sets, and the empty set.
-  Ref empty = a.make_set({});
-  Ref ss = a.make_set({empty, s});
+  Term empty = a.make_set({});
+  Term ss = a.make_set({empty, s});
   EXPECT_TRUE(a.is_set(a.child(ss, 0)));
   EXPECT_EQ(a.arity(empty), 0);
 }
@@ -290,7 +290,7 @@ TEST(FormulaArena, Existentials) {
   Arena a;
   SymID x("ex_x");
   for(const S& sort : {S(S::Int), S(S::Bool), S(S::Real), S(S::Set, S(S::Int)), S(S::Set, S(S::Set, S(S::Bool)))}) {
-    Ref e = a.make_exists(x, sort);
+    Term e = a.make_exists(x, sort);
     EXPECT_TRUE(a.is_exists(e));
     EXPECT_EQ(a.exists_var(e), x);
     EXPECT_TRUE(a.exists_sort(e) == sort);
@@ -302,7 +302,7 @@ TEST(FormulaArena, Existentials) {
     deep = S(S::Set, std::move(deep));
   }
   EXPECT_TRUE(Arena::fits_sort(deep));
-  Ref e = a.make_exists(x, deep);
+  Term e = a.make_exists(x, deep);
   EXPECT_TRUE(a.exists_sort(e) == deep);
   EXPECT_FALSE(Arena::fits_sort(S(S::Set, std::move(deep))));
   // An existential takes 8 bytes.
@@ -320,10 +320,10 @@ TEST(FormulaArena, ArityLimit) {
 #ifndef NDEBUG
 TEST(FormulaArenaDeathTest, PreconditionsAreChecked) {
   Arena a;
-  Ref search = a.make(SymID("death_search"), {});
+  Term search = a.make(SymID("death_search"), {});
   // An extended symbol has a `SymID`, but no built-in notation.
   EXPECT_DEATH(string_of_sig(a.op(search)), "");
-  EXPECT_DEATH(Ref::small_int(logic_int(Ref::MAX_INT) + 1), "");
+  EXPECT_DEATH(Term::small_int(logic_int(Term::MAX_INT) + 1), "");
   S deep(S::Int);
   for(int i = 0; i < Arena::MAX_SORT_DEPTH; ++i) {
     deep = S(S::Set, std::move(deep));
@@ -336,15 +336,15 @@ TEST(FormulaArenaDeathTest, PreconditionsAreChecked) {
 
 TEST(FormulaArena, InPlaceEdits) {
   Arena a;
-  Ref x = Ref::var(SymID("ip_x"));
-  Ref y = Ref::var(SymID("ip_y"));
-  Ref f = a.make(sig::ZLEQ, {x, a.make_int(5)});
+  Term x = Term::var(SymID("ip_x"));
+  Term y = Term::var(SymID("ip_y"));
+  Term f = a.make(sig::ZLEQ, {x, a.make_int(5)});
   size_t bytes = a.bytes();
   a.children_mut(f)[1] = y;                // An immediate term replaced by another one.
   a.set_op(f, sig::ZLT);
   EXPECT_EQ(a.op(f), sig::ZLT);
   EXPECT_EQ(a.child(f, 1), y);
-  Ref g = a.make(sig::ZADD, {x, y});
+  Term g = a.make(sig::ZADD, {x, y});
   a.children_mut(f)[0] = g;                // An immediate term replaced by a block.
   EXPECT_EQ(a.child(f, 0), g);
   EXPECT_EQ(a.bytes(), bytes + 16);
@@ -353,10 +353,10 @@ TEST(FormulaArena, InPlaceEdits) {
 TEST(FormulaArena, Roots) {
   Arena a;
   EXPECT_TRUE(a.roots().empty());
-  Ref x = Ref::var(SymID("ro_x"));
-  Ref c1 = a.make(sig::ZLEQ, {x, a.make_int(1)});
-  Ref c2 = a.make(sig::ZGEQ, {x, a.make_int(0)});
-  Ref c3 = a.make(sig::ZNEQ, {x, a.make_int(3)});
+  Term x = Term::var(SymID("ro_x"));
+  Term c1 = a.make(sig::ZLEQ, {x, a.make_int(1)});
+  Term c2 = a.make(sig::ZGEQ, {x, a.make_int(0)});
+  Term c3 = a.make(sig::ZNEQ, {x, a.make_int(3)});
   a.push_root(a.make(sig::AND, {c1, a.make(sig::AND, {c2, c3}, false)}, false));
   ASSERT_EQ(a.roots().size(), 3);   // Conjunctions are flattened into roots.
   EXPECT_EQ(a.roots()[0], c1);
@@ -367,10 +367,10 @@ TEST(FormulaArena, Roots) {
   EXPECT_EQ(a.roots().size(), 4);   // Not flattened on request.
 }
 
-TEST(FormulaArena, RefsSurviveGrowth) {
+TEST(FormulaArena, TermsSurviveGrowth) {
   Arena a;
-  Ref x = Ref::var(SymID("gr_x"));
-  Ref f = a.make(sig::ZADD, {x, a.make_int(1)});
+  Term x = Term::var(SymID("gr_x"));
+  Term f = a.make(sig::ZADD, {x, a.make_int(1)});
   for(int i = 0; i < 100000; ++i) {
     a.make(sig::ZMUL, {x, a.make_int(i)});
   }
@@ -382,37 +382,37 @@ TEST(FormulaArena, RefsSurviveGrowth) {
 TEST(FormulaArena, ChildrenOfTheSameArena) {
   // Building an application from the children of another application of the same arena, while the buffer reallocates.
   Arena a;
-  battery::vector<Ref> leaves;
+  battery::vector<Term> leaves;
   for(int i = 0; i < 100; ++i) {
-    leaves.push_back(Ref::var(SymID::fresh()));
+    leaves.push_back(Term::var(SymID::fresh()));
   }
-  Ref f = a.make(sig::ZADD, battery::span<const Ref>(leaves.data(), leaves.size()));
+  Term f = a.make(sig::ZADD, battery::span<const Term>(leaves.data(), leaves.size()));
   a.shrink_to_fit();
-  Ref g = a.make(sig::ZMUL, a.children(f));
+  Term g = a.make(sig::ZMUL, a.children(f));
   ASSERT_EQ(a.arity(g), 100);
   for(int i = 0; i < 100; ++i) {
     EXPECT_EQ(a.child(g, i), leaves[i]);
   }
   a.shrink_to_fit();
-  Ref h = a.make(sig::ZADD, {f, g, f});      // Merges `f` twice.
+  Term h = a.make(sig::ZADD, {f, g, f});      // Merges `f` twice.
   EXPECT_EQ(a.arity(h), 201);
   a.shrink_to_fit();
-  Ref s = a.make_set({a.make_int(1), a.make_int(2)});
+  Term s = a.make_set({a.make_int(1), a.make_int(2)});
   a.shrink_to_fit();
-  Ref s2 = a.make_set(a.children(s));
+  Term s2 = a.make_set(a.children(s));
   EXPECT_TRUE(a.equal(s, s2));
 }
 
 TEST(FormulaArena, Compact) {
   Arena a;
-  Ref x = Ref::var(SymID("cp_x"));
-  Ref y = Ref::var(SymID("cp_y"));
+  Term x = Term::var(SymID("cp_x"));
+  Term y = Term::var(SymID("cp_y"));
   for(int i = 0; i < 10; ++i) {
     a.make(sig::ZADD, {x, a.make_int(i)});   // Garbage.
   }
-  Ref shared = a.make(sig::ZMUL, {x, y});
-  Ref c1 = a.make(sig::ZLEQ, {shared, a.make_int(1LL << 40)});
-  Ref c2 = a.make(sig::ZGEQ, {shared, a.make_real(1.5, 2.5)});
+  Term shared = a.make(sig::ZMUL, {x, y});
+  Term c1 = a.make(sig::ZLEQ, {shared, a.make_int(1LL << 40)});
+  Term c2 = a.make(sig::ZGEQ, {shared, a.make_real(1.5, 2.5)});
   a.push_root(c1);
   a.push_root(c2);
   a.push_root(a.make_exists(SymID("cp_x"), S(S::Int)));
@@ -433,7 +433,7 @@ TEST(FormulaArena, Compact) {
 TEST(FormulaArena, ShrinkToFit) {
   Arena a;
   for(int i = 0; i < 1000; ++i) {
-    a.push_root(a.make(sig::ZADD, {Ref::var(SymID::fresh()), a.make_int(i)}));
+    a.push_root(a.make(sig::ZADD, {Term::var(SymID::fresh()), a.make_int(i)}));
   }
   a.shrink_to_fit();
   EXPECT_EQ(a.capacity_bytes(), a.bytes());
@@ -447,8 +447,8 @@ namespace {
     return app(sig::AND, {
       exists("ak_x", S::Int),
       exists(SymID("ak_s"), S(S::Set, S(S::Int))),
-      binary(var("ak_x"), sig::ZLEQ, z(Ref::MAX_INT)),
-      binary(var("ak_x"), sig::ZGEQ, z(logic_int(Ref::MIN_INT) - 1)),
+      binary(var("ak_x"), sig::ZLEQ, z(Term::MAX_INT)),
+      binary(var("ak_x"), sig::ZGEQ, z(logic_int(Term::MIN_INT) - 1)),
       binary(var("ak_x"), sig::IN, set_of({z(1), z(3), z(7), z(7)})),
       binary(unary(sig::INT2REAL, var("ak_x")), sig::RLEQ, real(1.25, 1.5)),
       binary(var("ak_b"), sig::EQUIV, binary(boolean(true), sig::OR, unary(sig::NOT, var("ak_c")))),
@@ -483,11 +483,11 @@ TEST(Term, Accessors) {
   EXPECT_TRUE(ta.child(le, 0).is_var());
   EXPECT_EQ(ta.child(le, 0).var(), SymID("ak_x"));
   ASSERT_TRUE(ta.is_int(ta.child(le, 1)));
-  EXPECT_EQ(ta.int_value(ta.child(le, 1)), Ref::MAX_INT);
-  EXPECT_EQ(ta.to_z(ta.child(le, 1)), Ref::MAX_INT);
+  EXPECT_EQ(ta.int_value(ta.child(le, 1)), Term::MAX_INT);
+  EXPECT_EQ(ta.to_z(ta.child(le, 1)), Term::MAX_INT);
   EXPECT_TRUE(ta.is_constant(ta.child(le, 1)));
   // A big integer.
-  EXPECT_EQ(ta.int_value(ta.child(f, 3, 1)), logic_int(Ref::MIN_INT) - 1);
+  EXPECT_EQ(ta.int_value(ta.child(f, 3, 1)), logic_int(Term::MIN_INT) - 1);
   // A set of intervals.
   T set = ta.child(f, 4, 1);
   ASSERT_TRUE(ta.is_set(set));
@@ -567,12 +567,12 @@ TEST(Term, ExtendedSymbols) {
 TEST(FormulaArena, StructuralEquality) {
   T f = all_kinds_formula();
   Arena a, b;
-  Ref ra = a.copy_from(ta, f);
-  b.make(sig::ZADD, {Ref::var(SymID("eq_garbage")), Ref::small_int(1)}); // Different offsets in `b`.
-  Ref rb = b.copy_from(ta, f);
+  Term ra = a.copy_from(ta, f);
+  b.make(sig::ZADD, {Term::var(SymID("eq_garbage")), Term::small_int(1)}); // Different offsets in `b`.
+  Term rb = b.copy_from(ta, f);
   EXPECT_TRUE(a.equal(ra, b, rb));
   EXPECT_NE(ra, rb); // `==` is identity: same structure, but different blocks.
-  Ref other = b.copy_from(ta, binary(var("ak_x"), sig::ZLEQ, z(3)));
+  Term other = b.copy_from(ta, binary(var("ak_x"), sig::ZLEQ, z(3)));
   EXPECT_FALSE(a.equal(ra, b, other));
 }
 

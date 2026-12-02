@@ -16,7 +16,7 @@ namespace {
   /** The symbols of the existential quantifiers among the roots of `a`. */
   std::vector<SymID> declared(const Arena& a) {
     std::vector<SymID> res;
-    for(Ref r : a.roots()) {
+    for(Term r : a.roots()) {
       if(a.is_exists(r)) {
         res.push_back(a.exists_var(r));
       }
@@ -57,10 +57,10 @@ namespace {
     for(bool changed = true; changed; ) {
       changed = false;
       for(size_t i = 0; i < roots.size(); ++i) {
-        Ref r = roots[i];
+        Term r = roots[i];
         if(!a.is_app_of(r, sig::ZEQ) || a.arity(r) != 2) { continue; }
-        Ref lhs = a.child(r, 0);
-        Ref rhs = a.child(r, 1);
+        Term lhs = a.child(r, 0);
+        Term rhs = a.child(r, 1);
         if(lhs.is_var() && !env.contains(lhs.var())) {
           auto v = ground_eval(a, rhs, env);
           if(v.has_value()) { env[lhs.var()] = *v; changed = true; }
@@ -118,7 +118,7 @@ TEST(Ternarize, TemporariesAreAnonymous) {
     anonymous += !x.is_named();
   }
   EXPECT_GE(anonymous, 2); // At least `z * w` and one partial sum.
-  for(Ref r : a.roots()) {
+  for(Term r : a.roots()) {
     EXPECT_TRUE(is_extended_ternary_form(a, r));
   }
 }
@@ -190,8 +190,8 @@ TEST(Ternarize, Form) {
   for(int i = 0; i < 500; ++i) {
     Arena a;
     ternarize_into(a, with_decls(gen.bool_term(3)), {0, 1, 2});
-    for(Ref r : a.roots()) {
-      Ref c = r;
+    for(Term r : a.roots()) {
+      Term c = r;
       bool allowed = is_extended_ternary_form(a, c) || (a.is_app(c) && !a.is_builtin(c)) || c.is_bool()
         || (a.is_app(c) && (a.op(c) == sig::MINIMIZE || a.op(c) == sig::MAXIMIZE || a.op(c) == sig::IN))
         || num_vars(a, c) == 0
@@ -207,15 +207,15 @@ TEST(Ternarize, Form) {
 
 TEST(Ternarize, KeepsTheTernaryConstraints) {
   Arena a;
-  Ref x = Ref::var(SymID("x"));
-  Ref y = Ref::var(SymID("y"));
-  Ref z = Ref::var(SymID("z"));
-  Ref ex = a.make_exists(SymID("x"), S(S::Int));
-  Ref ey = a.make_exists(SymID("y"), S(S::Int));
-  Ref ez = a.make_exists(SymID("z"), S(S::Int));
-  Ref c1 = a.make(sig::ZLEQ, {x, a.make_int(5)});
-  Ref c2 = a.make(sig::ZEQ, {x, a.make(sig::ZMUL, {y, z})});
-  for(Ref r : {ex, ey, ez, c1, c2}) { a.push_root(r); }
+  Term x = Term::var(SymID("x"));
+  Term y = Term::var(SymID("y"));
+  Term z = Term::var(SymID("z"));
+  Term ex = a.make_exists(SymID("x"), S(S::Int));
+  Term ey = a.make_exists(SymID("y"), S(S::Int));
+  Term ez = a.make_exists(SymID("z"), S(S::Int));
+  Term c1 = a.make(sig::ZLEQ, {x, a.make_int(5)});
+  Term c2 = a.make(sig::ZEQ, {x, a.make(sig::ZMUL, {y, z})});
+  for(Term r : {ex, ey, ez, c1, c2}) { a.push_root(r); }
   size_t bytes = a.bytes();
   ternarize(a);
   ASSERT_EQ(a.roots().size(), 5);
@@ -228,8 +228,8 @@ TEST(Ternarize, KeepsTheTernaryConstraints) {
 TEST(Ternarize, Shapes) {
   // `x + y <= 5` at toplevel: one integer temporary `t = x + y`, and the unary constraint `t <= 5`.
   Arena a;
-  Ref x = Ref::var(SymID("x"));
-  Ref y = Ref::var(SymID("y"));
+  Term x = Term::var(SymID("x"));
+  Term y = Term::var(SymID("y"));
   a.push_root(a.make_exists(SymID("x"), S(S::Int)));
   a.push_root(a.make_exists(SymID("y"), S(S::Int)));
   a.push_root(a.make(sig::ZLEQ, {a.make(sig::ZADD, {x, y}), a.make_int(5)}));
@@ -245,9 +245,9 @@ TEST(Ternarize, Shapes) {
   ASSERT_EQ(temporaries, 1);
   bool has_def = false, has_bound = false;
   for(size_t i = 0; i < a.roots().size(); ++i) {
-    Ref c = a.roots()[i];
-    has_def |= a.equal(c, a.make(sig::ZEQ, {Ref::var(*t), a.make(sig::ZADD, {x, y})}));
-    has_bound |= a.equal(c, a.make(sig::ZLEQ, {Ref::var(*t), a.make_int(5)}));
+    Term c = a.roots()[i];
+    has_def |= a.equal(c, a.make(sig::ZEQ, {Term::var(*t), a.make(sig::ZADD, {x, y})}));
+    has_bound |= a.equal(c, a.make(sig::ZLEQ, {Term::var(*t), a.make_int(5)}));
   }
   EXPECT_TRUE(has_def);
   EXPECT_TRUE(has_bound);
@@ -282,7 +282,7 @@ TEST(Ternarize, FalseAtToplevelIsKept) {
     ternarize_into(a, with_decls(f));
     bool has_false = false;
     for(size_t i = 0; i < a.roots().size(); ++i) {
-      has_false |= a.roots()[i] == Ref::boolean(false);
+      has_false |= a.roots()[i] == Term::boolean(false);
     }
     EXPECT_EQ(has_false, ta.is_false(body));
     for(const auto& sigma : assignments) {

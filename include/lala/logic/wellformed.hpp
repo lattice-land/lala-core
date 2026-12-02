@@ -75,14 +75,14 @@ private:
   std::unordered_map<SymID, sort_type> scope;
   diagnostic_type& diag;
 
-  bool error(Ref f, const std::string& msg) {
+  bool error(Term f, const std::string& msg) {
     diag.subformula = FormulaArena<allocator_type>();
     diag.subformula.push_root(diag.subformula.copy_from(arena, f), false);
     diag.message = msg;
     return false;
   }
 
-  std::string name_of(Ref f) const {
+  std::string name_of(Term f) const {
     return arena.is_builtin(f) ? std::string(string_of_sig_txt(arena.op(f))) : std::string("<extended symbol>");
   }
 
@@ -120,7 +120,7 @@ private:
     return a.sort.has_value() ? a : b;
   }
 
-  bool check_arity(Ref f, int expected) {
+  bool check_arity(Term f, int expected) {
     int n = static_cast<int>(arena.children(f).size());
     if(n != expected) {
       return error(f, "`" + name_of(f) + "` expects " + std::to_string(expected) + " argument(s), but got " + std::to_string(n) + ".");
@@ -128,7 +128,7 @@ private:
     return true;
   }
 
-  bool check_min_arity(Ref f, int expected) {
+  bool check_min_arity(Term f, int expected) {
     int n = static_cast<int>(arena.children(f).size());
     if(n < expected) {
       return error(f, "`" + name_of(f) + "` expects at least " + std::to_string(expected) + " argument(s), but got " + std::to_string(n) + ".");
@@ -136,7 +136,7 @@ private:
     return true;
   }
 
-  bool check_arg(Ref f, int i, const SortInfo& actual, typename sort_type::Tag expected) {
+  bool check_arg(Term f, int i, const SortInfo& actual, typename sort_type::Tag expected) {
     if(actual.is(expected)) {
       return true;
     }
@@ -176,7 +176,7 @@ public:
   }
 
 private:
-  bool check_all_args(Ref f, const std::vector<SortInfo>& args, typename sort_type::Tag expected) {
+  bool check_all_args(Term f, const std::vector<SortInfo>& args, typename sort_type::Tag expected) {
     for(int i = 0; i < args.size(); ++i) {
       if(!check_arg(f, i, args[i], expected)) {
         return false;
@@ -185,7 +185,7 @@ private:
     return true;
   }
 
-  bool check_set_arg(Ref f, int i, const SortInfo& actual) {
+  bool check_set_arg(Term f, int i, const SortInfo& actual) {
     if(actual.is_set()) {
       return true;
     }
@@ -193,7 +193,7 @@ private:
   }
 
   /** All the arguments in `[from, args.size())` must have the same sort. */
-  std::optional<SortInfo> check_same_sort(Ref f, const std::vector<SortInfo>& args, int from = 0) {
+  std::optional<SortInfo> check_same_sort(Term f, const std::vector<SortInfo>& args, int from = 0) {
     SortInfo res = args[from];
     for(int i = from + 1; i < args.size(); ++i) {
       if(!compatible(res, args[i])) {
@@ -206,7 +206,7 @@ private:
     return res;
   }
 
-  bool declare(Ref f) {
+  bool declare(Term f) {
     const auto& [lvar, sort] = arena.exists(f);
     std::string name = lvar.to_string();
     sort_type s(sort);
@@ -229,7 +229,7 @@ public:
   WellformedChecker(const arena_type& arena, const Env& env, diagnostic_type& diag): arena(arena), env(env), diag(diag) {}
 
   /** First pass: collect the existentially quantified variables of `f`. */
-  bool collect_existentials(Ref f) {
+  bool collect_existentials(Term f) {
     switch(f.kind()) {
       case TermKind::EXISTS: return declare(f);
       case TermKind::APP: {
@@ -246,7 +246,7 @@ public:
 
   /** Second pass: infer the sort of `f` and check the sorts of all its subformulas.
    * \return The sort of `f` or `{}` if `f` is not well-formed. */
-  std::optional<SortInfo> infer(Ref f) {
+  std::optional<SortInfo> infer(Term f) {
     switch(f.kind()) {
       case TermKind::BOOL: return SortInfo(make_sort(sort_type::Bool));
       case TermKind::INT: case TermKind::BIG_INT: return SortInfo(make_sort(sort_type::Int));
@@ -280,7 +280,7 @@ public:
 
   /** Check that `f` is a formula, i.e., a well-formed term of sort `Bool`.
    * For instance, the integer term `bool2int(b)` is not a formula, hence it cannot occur at toplevel. */
-  bool check_formula(Ref f) {
+  bool check_formula(Term f) {
     auto s = infer(f);
     if(!s.has_value()) {
       return false;
@@ -292,7 +292,7 @@ public:
   }
 
 private:
-  std::optional<SortInfo> infer_set(Ref f) {
+  std::optional<SortInfo> infer_set(Term f) {
     const auto& set = arena.set_intervals(f);
     if(set.size() == 0) {
       return SortInfo::make_any_set();
@@ -320,7 +320,7 @@ private:
     return SortInfo(sort_type(sort_type::Set, sort_type(*elem->sort), allocator_type()));
   }
 
-  std::optional<SortInfo> infer_app(Ref f) {
+  std::optional<SortInfo> infer_app(Term f) {
     std::vector<SortInfo> args;
     args.reserve(arena.children(f).size());
     for(int i = 0; i < arena.children(f).size(); ++i) {
@@ -444,14 +444,14 @@ private:
  * A formula has the sort `Bool`; use `sort_of_term` for terms of other sorts.
  * If `f` is not well-formed, `diag` explains the first error found. */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
-bool is_wellformed(const FormulaArena<Alloc>& arena, Ref f, const Env& env, WFDiagnostic<Alloc>& diag) {
+bool is_wellformed(const FormulaArena<Alloc>& arena, Term f, const Env& env, WFDiagnostic<Alloc>& diag) {
   impl::WellformedChecker<Alloc, Env> checker(arena, env, diag);
   return checker.collect_existentials(f) && checker.check_formula(f);
 }
 
 /** Same as above, when the explanation of the error is not needed. */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
-bool is_wellformed(const FormulaArena<Alloc>& arena, Ref f, const Env& env = Env()) {
+bool is_wellformed(const FormulaArena<Alloc>& arena, Term f, const Env& env = Env()) {
   WFDiagnostic<Alloc> diag;
   return is_wellformed(arena, f, env, diag);
 }
@@ -470,7 +470,7 @@ bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env, WFDiagnosti
 
 /** Same as above, when the explanation of the error is not needed. */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
-  requires (!std::is_same_v<Env, Ref>)
+  requires (!std::is_same_v<Env, Term>)
 bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env = Env()) {
   WFDiagnostic<Alloc> diag;
   return is_wellformed(arena, env, diag);
@@ -480,7 +480,7 @@ bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env = Env()) {
  * Contrarily to `FormulaArena::sort`, the sort of logical variables is known, and existential quantifiers have the sort `Bool`.
  * The result is `{}` if `t` is not well-formed, or if its sort is a set of unknown elements (e.g., the empty set). */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
-std::optional<Sort<Alloc>> sort_of_term(const FormulaArena<Alloc>& arena, Ref t, const Env& env = Env()) {
+std::optional<Sort<Alloc>> sort_of_term(const FormulaArena<Alloc>& arena, Term t, const Env& env = Env()) {
   WFDiagnostic<Alloc> diag;
   impl::WellformedChecker<Alloc, Env> checker(arena, env, diag);
   if(!checker.collect_existentials(t)) { return {}; }

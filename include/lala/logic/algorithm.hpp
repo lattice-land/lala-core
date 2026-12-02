@@ -11,11 +11,11 @@
 
 namespace lala {
 
-/* The read-only functions take the arena of the formula and a reference to the formula. */
+/* The read-only functions take the arena of the formula and the formula, a `Term` of this arena. */
 
 /** \return `true` if the formula `f` has the shape `variable <sig> constant`. */
 template <class Alloc>
-CUDA NI bool is_v_op_constant(const FormulaArena<Alloc>& arena, Ref f, SymID sig) {
+CUDA NI bool is_v_op_constant(const FormulaArena<Alloc>& arena, Term f, SymID sig) {
   return arena.is_app(f)
     && arena.op(f) == sig
     && arena.child(f, 0).is_var()
@@ -24,7 +24,7 @@ CUDA NI bool is_v_op_constant(const FormulaArena<Alloc>& arena, Ref f, SymID sig
 
 /** \return `true` if the formula `f` has the shape `variable op integer constant`, e.g., `x < 4`. */
 template <class Alloc>
-CUDA NI bool is_v_op_z(const FormulaArena<Alloc>& arena, Ref f, SymID sig) {
+CUDA NI bool is_v_op_z(const FormulaArena<Alloc>& arena, Term f, SymID sig) {
   return arena.is_app(f)
     && arena.op(f) == sig
     && arena.child(f, 0).is_var()
@@ -33,7 +33,7 @@ CUDA NI bool is_v_op_z(const FormulaArena<Alloc>& arena, Ref f, SymID sig) {
 
 /** \return `true` if the formula `f` has the shape `variable = variable` (integer, real or polymorphic equality) or `variable <=> variable`. */
 template <class Alloc>
-CUDA NI bool is_var_equality(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA NI bool is_var_equality(const FormulaArena<Alloc>& arena, Term f) {
   return arena.is_app(f)
     && (arena.op(f) == sig::ZEQ || arena.op(f) == sig::REQ || arena.op(f) == sig::EQ || arena.op(f) == sig::EQUIV)
     && arena.child(f, 0).is_var()
@@ -46,7 +46,7 @@ CUDA NI bool is_var_equality(const FormulaArena<Alloc>& arena, Ref f) {
  * - Otherwise: the `Z*` comparison (e.g., `sig::ZLEQ`). This covers integers, Booleans, and the formulas whose sort cannot be recovered without an environment (e.g., variables).
  */
 template <class Alloc>
-CUDA SymID instantiate_op(const FormulaArena<Alloc>& arena, SymID op, Ref f) {
+CUDA SymID instantiate_op(const FormulaArena<Alloc>& arena, SymID op, Term f) {
   assert(is_polymorphic_comparison(op));
   auto sort = arena.sort(f);
   if(sort.has_value() && sort->is_set()) {
@@ -81,14 +81,14 @@ CUDA NI SymID eq_of_result(SymID sig) {
 
 /** The equality predicate suited to the constant `c`. */
 template <class Alloc>
-CUDA NI SymID eq_of_value(const FormulaArena<Alloc>& arena, Ref c) {
+CUDA NI SymID eq_of_value(const FormulaArena<Alloc>& arena, Term c) {
   auto sort = arena.sort(c);
   return sort.has_value() ? eq_of_sort(*sort) : sig::EQ;
 }
 
 /** The equality predicate suited to the variable declared in `decl` (an existential, possibly in a conjunction). */
 template <class Alloc>
-CUDA NI SymID eq_of_decl(const FormulaArena<Alloc>& arena, Ref decl) {
+CUDA NI SymID eq_of_decl(const FormulaArena<Alloc>& arena, Term decl) {
   if(arena.is_exists(decl)) {
     return eq_of_sort(arena.exists_sort(decl));
   }
@@ -101,13 +101,13 @@ CUDA NI SymID eq_of_decl(const FormulaArena<Alloc>& arena, Ref decl) {
 namespace impl {
   /** The first variable or quantifier of `f`, in depth-first order. */
   template <class Alloc>
-  CUDA NI std::optional<Ref> first_var(const FormulaArena<Alloc>& arena, Ref f) {
+  CUDA NI std::optional<Term> first_var(const FormulaArena<Alloc>& arena, Term f) {
     switch(f.kind()) {
       case TermKind::EXISTS:
       case TermKind::VAR:
         return f;
       case TermKind::APP: {
-        for(Ref c : arena.children(f)) {
+        for(Term c : arena.children(f)) {
           auto v = first_var(arena, c);
           if(v.has_value()) {
             return v;
@@ -120,28 +120,28 @@ namespace impl {
   }
 
   template <class Alloc>
-  CUDA NI int num_vars_in_app(const FormulaArena<Alloc>& arena, Ref f) {
+  CUDA NI int num_vars_in_app(const FormulaArena<Alloc>& arena, Term f) {
     int total = 0;
-    for(Ref c : arena.children(f)) {
+    for(Term c : arena.children(f)) {
       total += num_vars(arena, c);
     }
     return total;
   }
 
   template <class Alloc>
-  CUDA NI int num_qf_vars(const FormulaArena<Alloc>& arena, Ref f);
+  CUDA NI int num_qf_vars(const FormulaArena<Alloc>& arena, Term f);
 
   template <class Alloc>
-  CUDA NI int num_qf_vars_in_app(const FormulaArena<Alloc>& arena, Ref f) {
+  CUDA NI int num_qf_vars_in_app(const FormulaArena<Alloc>& arena, Term f) {
     int total = 0;
-    for(Ref c : arena.children(f)) {
+    for(Term c : arena.children(f)) {
       total += num_qf_vars(arena, c);
     }
     return total;
   }
 
   template <class Alloc>
-  CUDA NI int num_qf_vars(const FormulaArena<Alloc>& arena, Ref f) {
+  CUDA NI int num_qf_vars(const FormulaArena<Alloc>& arena, Term f) {
     switch(f.kind()) {
       case TermKind::EXISTS: return 1;
       case TermKind::APP: return num_qf_vars_in_app(arena, f);
@@ -150,11 +150,11 @@ namespace impl {
   }
 
   template <class Alloc>
-  CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Ref f, int nvars, int& count);
+  CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Term f, int nvars, int& count);
 
   /** \return `true` if `num_vars(arena, f) == nvars`, `false` otherwise. */
   template <class Alloc>
-  CUDA NI bool has_n_vars(const FormulaArena<Alloc>& arena, Ref f, int nvars, int& count) {
+  CUDA NI bool has_n_vars(const FormulaArena<Alloc>& arena, Term f, int nvars, int& count) {
     switch(f.kind()) {
       case TermKind::EXISTS:
       case TermKind::VAR:
@@ -165,8 +165,8 @@ namespace impl {
   }
 
   template <class Alloc>
-  CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Ref f, int nvars, int& count) {
-    for(Ref c : arena.children(f)) {
+  CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Term f, int nvars, int& count) {
+    for(Term c : arena.children(f)) {
       has_n_vars(arena, c, nvars, count);
       if(count > nvars) {
         return false;
@@ -178,7 +178,7 @@ namespace impl {
 
 /** \return The first variable or quantifier occurring in the formula (in depth-first order), or the formula itself if it does not contain a variable. */
 template <class Alloc>
-CUDA Ref var_in(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA Term var_in(const FormulaArena<Alloc>& arena, Term f) {
   auto v = impl::first_var(arena, f);
   return v.has_value() ? *v : f;
 }
@@ -186,7 +186,7 @@ CUDA Ref var_in(const FormulaArena<Alloc>& arena, Ref f) {
 /** \return The number of variables occurring in the formula `f` including existential quantifiers and logical variables.
  * Each occurrence of a variable is added up (duplicates are counted). */
 template <class Alloc>
-CUDA NI int num_vars(const FormulaArena<Alloc>& arena, Ref f)
+CUDA NI int num_vars(const FormulaArena<Alloc>& arena, Term f)
 {
   switch(f.kind()) {
     case TermKind::EXISTS:
@@ -199,27 +199,27 @@ CUDA NI int num_vars(const FormulaArena<Alloc>& arena, Ref f)
 
 /** \return The number of existential quantifiers. */
 template <class Alloc>
-CUDA size_t num_quantified_vars(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA size_t num_quantified_vars(const FormulaArena<Alloc>& arena, Term f) {
   return impl::num_qf_vars(arena, f);
 }
 
 /** \return `true` if `num_vars(arena, f) == 1`, `false` otherwise. */
 template <class Alloc>
-CUDA NI bool has_one_var(const FormulaArena<Alloc>& arena, Ref f)
+CUDA NI bool has_one_var(const FormulaArena<Alloc>& arena, Term f)
 {
   int count = 0;
   return impl::has_n_vars(arena, f, 1, count);
 }
 
 template <class Alloc>
-CUDA size_t num_constraints(const FormulaArena<Alloc>& arena, Ref f)
+CUDA size_t num_constraints(const FormulaArena<Alloc>& arena, Term f)
 {
   switch(f.kind()) {
     case TermKind::EXISTS: return 0;
     case TermKind::APP: {
       if(arena.op(f) == sig::AND) {
         int total = 0;
-        for(Ref c : arena.children(f)) {
+        for(Term c : arena.children(f)) {
           total += num_constraints(arena, c);
         }
         return total;
@@ -231,7 +231,7 @@ CUDA size_t num_constraints(const FormulaArena<Alloc>& arena, Ref f)
 
 /** We ignore all constraints not in ternary form. */
 template <class Alloc>
-CUDA size_t num_tcn_constraints(const FormulaArena<Alloc>& arena, Ref f)
+CUDA size_t num_tcn_constraints(const FormulaArena<Alloc>& arena, Term f)
 {
   if(is_tnf(arena, f)) {
     return 1;
@@ -240,7 +240,7 @@ CUDA size_t num_tcn_constraints(const FormulaArena<Alloc>& arena, Ref f)
     case TermKind::APP: {
       if(arena.op(f) == sig::AND) {
         int total = 0;
-        for(Ref c : arena.children(f)) {
+        for(Term c : arena.children(f)) {
           total += num_tcn_constraints(arena, c);
         }
         return total;
@@ -277,25 +277,25 @@ CUDA inline SymID negate_arithmetic_comparison(SymID sig) {
 
 /** An application of a logical connector (`sig::AND`, `sig::OR`, `sig::IMPLY`, `sig::EQUIV`, `sig::NOT`, `sig::XOR`). */
 template <class Alloc>
-CUDA NI bool is_logical(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA NI bool is_logical(const FormulaArena<Alloc>& arena, Term f) {
   return arena.is_app(f) && is_logical(arena.op(f));
 }
 
 /** An application of a predicate (comparisons, set membership and inclusions). */
 template <class Alloc>
-CUDA NI bool is_predicate(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA NI bool is_predicate(const FormulaArena<Alloc>& arena, Term f) {
   return arena.is_app(f) && is_predicate(arena.op(f));
 }
 
 /** True for the integer and real comparisons <=, <, >, >=, =, != */
 template <class Alloc>
-CUDA NI bool is_arithmetic_comparison(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA NI bool is_arithmetic_comparison(const FormulaArena<Alloc>& arena, Term f) {
   return arena.is_app(f) && is_arithmetic_comparison(arena.op(f));
 }
 
 /** True for the polymorphic operators =, != and the operators subset, subseteq, supset, supseteq */
 template <class Alloc>
-CUDA NI bool is_set_comparison(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA NI bool is_set_comparison(const FormulaArena<Alloc>& arena, Term f) {
  if(arena.is_app(f)) {
     switch(arena.op(f)) {
       case sig::EQ:
@@ -313,7 +313,7 @@ CUDA NI bool is_set_comparison(const FormulaArena<Alloc>& arena, Ref f) {
 
 /** True for the (integer, real and polymorphic) operators <=, <, >, >=, =, != and for subset, subseteq, supset, supseteq */
 template <class Alloc>
-CUDA NI bool is_comparison(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA NI bool is_comparison(const FormulaArena<Alloc>& arena, Term f) {
   if(arena.is_app(f)) {
     if(is_arithmetic_comparison(arena.op(f)) || is_polymorphic_comparison(arena.op(f))) {
       return true;
@@ -363,13 +363,13 @@ CUDA NI inline SymID converse_comparison(SymID sig) {
 }
 
 template <class Alloc>
-std::optional<SymID> find_maximize_var(const FormulaArena<Alloc>& arena, Ref f) {
+std::optional<SymID> find_maximize_var(const FormulaArena<Alloc>& arena, Term f) {
   if(arena.is_app(f)) {
     if(arena.op(f) == sig::MAXIMIZE && arena.child(f, 0).is_var()) {
       return {arena.child(f, 0).var()};
     }
     else if(arena.op(f) == sig::AND) {
-      for(Ref c : arena.children(f)) {
+      for(Term c : arena.children(f)) {
         auto res = find_maximize_var(arena, c);
         if(res.has_value()) {
           return res;
@@ -381,14 +381,14 @@ std::optional<SymID> find_maximize_var(const FormulaArena<Alloc>& arena, Ref f) 
 }
 
 template <class Alloc>
-std::optional<typename FormulaArena<Alloc>::Existential> find_existential_of(const FormulaArena<Alloc>& arena, Ref f, const SymID& var) {
+std::optional<typename FormulaArena<Alloc>::Existential> find_existential_of(const FormulaArena<Alloc>& arena, Term f, const SymID& var) {
   if(arena.is_exists(f)) {
     if(arena.exists_var(f) == var) {
       return {arena.exists(f)};
     }
   }
   else if(arena.is_app_of(f, sig::AND)) {
-    for(Ref c : arena.children(f)) {
+    for(Term c : arena.children(f)) {
       auto res = find_existential_of(arena, c, var);
       if(res.has_value()) {
         return res;
@@ -429,7 +429,7 @@ struct FormulaStatistics {
 };
 
 template <class Alloc>
-size_t analyze_formula(const FormulaArena<Alloc>& arena, Ref f, FormulaStatistics& stats, bool reified_context) {
+size_t analyze_formula(const FormulaArena<Alloc>& arena, Term f, FormulaStatistics& stats, bool reified_context) {
   switch(f.kind()) {
     case TermKind::EXISTS: {
       stats.num_vars++;
@@ -449,7 +449,7 @@ size_t analyze_formula(const FormulaArena<Alloc>& arena, Ref f, FormulaStatistic
       if(!reified_context) {
         if(op == sig::AND) {
           size_t occ_vars = 0;
-          for(Ref c : children) {
+          for(Term c : children) {
             occ_vars += analyze_formula(arena, c, stats, reified_context);
           }
           return occ_vars;
@@ -463,7 +463,7 @@ size_t analyze_formula(const FormulaArena<Alloc>& arena, Ref f, FormulaStatistic
         stats.num_cons++;
       }
       size_t occ_vars = 0;
-      for(Ref c : children) {
+      for(Term c : children) {
         occ_vars += analyze_formula(arena, c, stats, true);
       }
       stats.ops[op] += (op != sig::ITE && children.size() > 2) ? children.size() - 1 : 1;
@@ -478,7 +478,7 @@ size_t analyze_formula(const FormulaArena<Alloc>& arena, Ref f, FormulaStatistic
 }
 
 template <class Alloc>
-FormulaStatistics analyze_formula(const FormulaArena<Alloc>& arena, Ref f) {
+FormulaStatistics analyze_formula(const FormulaArena<Alloc>& arena, Term f) {
   FormulaStatistics stats;
   stats.num_var_occurrences = analyze_formula(arena, f, stats, false);
   for(const auto& [var, occ] : stats.vars_occurrences) {
@@ -495,7 +495,7 @@ FormulaStatistics analyze_formula(const FormulaArena<Alloc>& arena, Ref f) {
 namespace impl {
   /** `sig(cs)`, reusing `original` (if valid) when it is already this term. */
   template <class Alloc>
-  Ref make_or_reuse(FormulaArena<Alloc>& arena, SymID sig, battery::span<const Ref> cs, std::optional<Ref> original) {
+  Term make_or_reuse(FormulaArena<Alloc>& arena, SymID sig, battery::span<const Term> cs, std::optional<Term> original) {
     if(original.has_value() && arena.is_app_of(*original, sig)) {
       auto oc = arena.children(*original);
       bool same = oc.size() == cs.size();
@@ -516,14 +516,14 @@ namespace impl {
   }
 
   template <class Alloc>
-  Ref make_or_reuse(FormulaArena<Alloc>& arena, SymID sig, const battery::vector<Ref, Alloc>& cs, std::optional<Ref> original) {
-    return make_or_reuse(arena, sig, battery::span<const Ref>(cs.data(), cs.size()), original);
+  Term make_or_reuse(FormulaArena<Alloc>& arena, SymID sig, const battery::vector<Term, Alloc>& cs, std::optional<Term> original) {
+    return make_or_reuse(arena, sig, battery::span<const Term>(cs.data(), cs.size()), original);
   }
 
   template <class Alloc>
-  battery::vector<Ref, Alloc> copy_children(const FormulaArena<Alloc>& arena, Ref r) {
+  battery::vector<Term, Alloc> copy_children(const FormulaArena<Alloc>& arena, Term r) {
     auto cs = arena.children(r);
-    battery::vector<Ref, Alloc> res(arena.get_allocator());
+    battery::vector<Term, Alloc> res(arena.get_allocator());
     res.reserve(cs.size());
     for(size_t i = 0; i < cs.size(); ++i) {
       res.push_back(cs[i]);
@@ -532,7 +532,7 @@ namespace impl {
   }
 
   template <class Alloc>
-  bool is_bz(const FormulaArena<Alloc>& arena, Ref r) {
+  bool is_bz(const FormulaArena<Alloc>& arena, Term r) {
     return r.is_bool() || arena.is_int(r);
   }
 
@@ -541,35 +541,35 @@ namespace impl {
 
 
   template <class Alloc>
-  bool is_app_n(const FormulaArena<Alloc>& arena, Ref r, SymID sig, size_t n) {
+  bool is_app_n(const FormulaArena<Alloc>& arena, Term r, SymID sig, size_t n) {
     return arena.is_app_of(r, sig) && arena.arity(r) == n;
   }
 
   template <class Alloc>
-  bool is_binary_bz(const FormulaArena<Alloc>& arena, battery::span<const Ref> cs) {
+  bool is_binary_bz(const FormulaArena<Alloc>& arena, battery::span<const Term> cs) {
     return cs.size() == 2 && is_bz(arena, cs[0]) && is_bz(arena, cs[1]);
   }
 
   template <class Alloc>
-  bool is_binary_z(const FormulaArena<Alloc>& arena, battery::span<const Ref> cs) {
+  bool is_binary_z(const FormulaArena<Alloc>& arena, battery::span<const Term> cs) {
     return cs.size() == 2 && arena.is_int(cs[0]) && arena.is_int(cs[1]);
   }
 }
 
 /** `v <sig> z` */
 template <class Alloc>
-Ref make_v_op_z(FormulaArena<Alloc>& arena, SymID v, SymID sig, logic_int z) {
-  return arena.make(sig, {Ref::var(v), arena.make_int(z)});
+Term make_v_op_z(FormulaArena<Alloc>& arena, SymID v, SymID sig, logic_int z) {
+  return arena.make(sig, {Term::var(v), arena.make_int(z)});
 }
 
 template <class Alloc>
-std::optional<Ref> negate(FormulaArena<Alloc>& arena, Ref f);
+std::optional<Term> negate(FormulaArena<Alloc>& arena, Term f);
 
 /** not(f1 \/ ... \/ fn) --> not(f1) /\ ... /\ not(fn), and dually. */
 template <class Alloc>
-std::optional<Ref> de_morgan_law(FormulaArena<Alloc>& arena, SymID sig_neg, Ref f) {
+std::optional<Term> de_morgan_law(FormulaArena<Alloc>& arena, SymID sig_neg, Term f) {
   size_t n = arena.arity(f);
-  battery::vector<Ref, Alloc> negs(arena.get_allocator());
+  battery::vector<Term, Alloc> negs(arena.get_allocator());
   negs.reserve(n);
   for(size_t i = 0; i < n; ++i) {
     auto neg_i = negate(arena, arena.child(f, i));
@@ -578,31 +578,31 @@ std::optional<Ref> de_morgan_law(FormulaArena<Alloc>& arena, SymID sig_neg, Ref 
     }
     negs.push_back(*neg_i);
   }
-  return arena.make(sig_neg, battery::span<const Ref>(negs.data(), negs.size()));
+  return arena.make(sig_neg, battery::span<const Term>(negs.data(), negs.size()));
 }
 
 template <class Alloc>
-std::optional<Ref> negate_eq(FormulaArena<Alloc>& arena, Ref f) {
+std::optional<Term> negate_eq(FormulaArena<Alloc>& arena, Term f) {
   assert(arena.arity(f) == 2);
   SymID sig = arena.op(f);
-  Ref l = arena.child(f, 0);
-  Ref r = arena.child(f, 1);
+  Term l = arena.child(f, 0);
+  Term r = arena.child(f, 1);
   if(l.is_bool()) {
-    return arena.make(sig, {Ref::boolean(!l.boolean()), r});
+    return arena.make(sig, {Term::boolean(!l.boolean()), r});
   }
   else if(r.is_bool()) {
-    return arena.make(sig, {l, Ref::boolean(!r.boolean())});
+    return arena.make(sig, {l, Term::boolean(!r.boolean())});
   }
   return arena.make(negate_arithmetic_comparison(sig), {l, r});
 }
 
 template <class Alloc>
-std::optional<Ref> negate(FormulaArena<Alloc>& arena, Ref f) {
+std::optional<Term> negate(FormulaArena<Alloc>& arena, Term f) {
   if(arena.is_true(f)) {
-    return Ref::boolean(false);
+    return Term::boolean(false);
   }
   else if(arena.is_false(f)) {
-    return Ref::boolean(true);
+    return Term::boolean(true);
   }
   else if(f.is_var()) {
     return arena.make(sig::NOT, {f});
@@ -618,7 +618,7 @@ std::optional<Ref> negate(FormulaArena<Alloc>& arena, Ref f) {
       case sig::RNEQ: case sig::RLEQ: case sig::RGEQ: case sig::RLT: case sig::RGT:
       case sig::NEQ: case sig::LEQ: case sig::GEQ: case sig::LT: case sig::GT: {
         auto cs = impl::copy_children(arena, f);
-        return arena.make(negate_arithmetic_comparison(sig), battery::span<const Ref>(cs.data(), cs.size()));
+        return arena.make(negate_arithmetic_comparison(sig), battery::span<const Term>(cs.data(), cs.size()));
       }
       case sig::SUBSET:
       case sig::SUBSETEQ:
@@ -641,24 +641,24 @@ namespace impl {
   /** Evaluate the built-in symbol `sig` on its (evaluated) children `cs`: constant folding and the simplifications with neutral and absorbing elements.
    * `original` is the term `sig(cs)` if it already exists. */
   template <class Alloc>
-  Ref eval_seq(FormulaArena<Alloc>& arena, SymID sig, const battery::vector<Ref, Alloc>& csv, std::optional<Ref> original) {
-    battery::span<const Ref> seq(csv.data(), csv.size());
+  Term eval_app(FormulaArena<Alloc>& arena, SymID sig, const battery::vector<Term, Alloc>& csv, std::optional<Term> original) {
+    battery::span<const Term> children(csv.data(), csv.size());
     auto mk_z = [&](logic_int v) { return arena.make_int(v); };
-    auto t = [](bool b) { return Ref::boolean(b); };
-    auto reuse_residual = [&](SymID s, const battery::vector<Ref, Alloc>& residual) {
+    auto t = [](bool b) { return Term::boolean(b); };
+    auto reuse_residual = [&](SymID s, const battery::vector<Term, Alloc>& residual) {
       return make_or_reuse(arena, s, residual, original);
     };
     switch(sig) {
       case sig::AND:
       case sig::OR: {
         bool is_and = sig == sig::AND;
-        battery::vector<Ref, Alloc> residual(arena.get_allocator());
-        for(size_t i = 0; i < seq.size(); ++i) {
-          if(is_and ? arena.is_false(seq[i]) : arena.is_true(seq[i])) {
+        battery::vector<Term, Alloc> residual(arena.get_allocator());
+        for(size_t i = 0; i < children.size(); ++i) {
+          if(is_and ? arena.is_false(children[i]) : arena.is_true(children[i])) {
             return t(!is_and);
           }
-          else if(!(is_and ? arena.is_true(seq[i]) : arena.is_false(seq[i]))) {
-            residual.push_back(seq[i]);
+          else if(!(is_and ? arena.is_true(children[i]) : arena.is_false(children[i]))) {
+            residual.push_back(children[i]);
           }
         }
         if(residual.size() == 0) { return t(is_and); }
@@ -666,15 +666,15 @@ namespace impl {
         else { return reuse_residual(sig, residual); }
       }
       case sig::IMPLY: {
-        if(is_binary_bz(arena, seq)) {
-          return t(arena.is_false(seq[0]) || arena.is_true(seq[1]));
+        if(is_binary_bz(arena, children)) {
+          return t(arena.is_false(children[0]) || arena.is_true(children[1]));
         }
-        else if(seq.size() == 2) {
-          if(arena.is_true(seq[0])) { return seq[1]; }
-          else if(arena.is_false(seq[0])) { return t(true); }
-          else if(arena.is_true(seq[1])) { return t(true); }
-          else if(arena.is_false(seq[1])) {
-            auto r = negate(arena, seq[0]);
+        else if(children.size() == 2) {
+          if(arena.is_true(children[0])) { return children[1]; }
+          else if(arena.is_false(children[0])) { return t(true); }
+          else if(arena.is_true(children[1])) { return t(true); }
+          else if(arena.is_false(children[1])) {
+            auto r = negate(arena, children[0]);
             if(r.has_value()) {
               return *r;
             }
@@ -683,35 +683,35 @@ namespace impl {
         break;
       }
       case sig::EQUIV: {
-        if(is_binary_bz(arena, seq)) {
-          return t(arena.is_true(seq[0]) == arena.is_true(seq[1]));
+        if(is_binary_bz(arena, children)) {
+          return t(arena.is_true(children[0]) == arena.is_true(children[1]));
         }
-        else if(seq.size() == 2) {
-          if(arena.is_true(seq[0])) { return seq[1]; }
-          else if(arena.is_false(seq[0])) { return arena.make(sig::NOT, {seq[1]}); }
-          else if(arena.is_true(seq[1])) { return seq[0]; }
-          else if(arena.is_false(seq[1])) { return arena.make(sig::NOT, {seq[0]}); }
+        else if(children.size() == 2) {
+          if(arena.is_true(children[0])) { return children[1]; }
+          else if(arena.is_false(children[0])) { return arena.make(sig::NOT, {children[1]}); }
+          else if(arena.is_true(children[1])) { return children[0]; }
+          else if(arena.is_false(children[1])) { return arena.make(sig::NOT, {children[0]}); }
         }
         break;
       }
       case sig::NOT: {
-        if(seq.size() == 1 && is_bz(arena, seq[0])) {
-          return t(!arena.is_true(seq[0]));
+        if(children.size() == 1 && is_bz(arena, children[0])) {
+          return t(!arena.is_true(children[0]));
         }
-        if(seq.size() == 1 && is_app_n(arena, seq[0], sig::NOT, 1)) {
-          return arena.child(seq[0], 0);
+        if(children.size() == 1 && is_app_n(arena, children[0], sig::NOT, 1)) {
+          return arena.child(children[0], 0);
         }
         break;
       }
       case sig::XOR: {
-        if(is_binary_bz(arena, seq)) {
-          return t(arena.is_true(seq[0]) != arena.is_true(seq[1]));
+        if(is_binary_bz(arena, children)) {
+          return t(arena.is_true(children[0]) != arena.is_true(children[1]));
         }
         break;
       }
       case sig::ITE: {
-        if(seq.size() == 3 && is_bz(arena, seq[0])) {
-          return arena.is_true(seq[0]) ? seq[1] : seq[2];
+        if(children.size() == 3 && is_bz(arena, children[0])) {
+          return arena.is_true(children[0]) ? children[1] : children[2];
         }
         break;
       }
@@ -722,14 +722,14 @@ namespace impl {
       case sig::RNEQ:
       case sig::NEQ: {
         bool eq = sig == sig::ZEQ || sig == sig::REQ || sig == sig::EQ;
-        if(seq.size() == 2 && arena.is_constant(seq[0]) && arena.is_constant(seq[1])) {
-          return t(arena.equal(seq[0], seq[1]) == eq);
+        if(children.size() == 2 && arena.is_constant(children[0]) && arena.is_constant(children[1])) {
+          return t(arena.equal(children[0], children[1]) == eq);
         }
         if(sig == sig::ZEQ || sig == sig::ZNEQ) {
           // x + (-y) == 0  -->  x == y, and the same for `!=`.
-          if(seq.size() == 2 && is_app_n(arena, seq[0], sig::ZADD, 2) && arena.is_int(seq[1]) && arena.int_value(seq[1]) == 0) {
-            Ref x = arena.child(seq[0], 0);
-            Ref ny = arena.child(seq[0], 1);
+          if(children.size() == 2 && is_app_n(arena, children[0], sig::ZADD, 2) && arena.is_int(children[1]) && arena.int_value(children[1]) == 0) {
+            Term x = arena.child(children[0], 0);
+            Term ny = arena.child(children[0], 1);
             if(x.is_var() && is_app_n(arena, ny, sig::ZNEG, 1) && arena.child(ny, 0).is_var()) {
               return arena.make(sig, {x, arena.child(ny, 0)});
             }
@@ -737,47 +737,47 @@ namespace impl {
         }
         if(sig == sig::ZNEQ) {
           // x + k != k2  -->  x != k2 - k
-          if(seq.size() == 2 && is_app_n(arena, seq[0], sig::ZADD, 2) && is_bz(arena, seq[1]) && is_bz(arena, arena.child(seq[0], 1))) {
-            return arena.make(sig::ZNEQ, {arena.child(seq[0], 0), mk_z(arena.to_z(seq[1]) - arena.to_z(arena.child(seq[0], 1)))});
+          if(children.size() == 2 && is_app_n(arena, children[0], sig::ZADD, 2) && is_bz(arena, children[1]) && is_bz(arena, arena.child(children[0], 1))) {
+            return arena.make(sig::ZNEQ, {arena.child(children[0], 0), mk_z(arena.to_z(children[1]) - arena.to_z(arena.child(children[0], 1)))});
           }
           // k != -x  -->  -k != x
-          if(seq.size() == 2 && is_bz(arena, seq[0]) && is_app_n(arena, seq[1], sig::ZNEG, 1) && arena.child(seq[1], 0).is_var()) {
-            return arena.make(sig::ZNEQ, {mk_z(-arena.to_z(seq[0])), arena.child(seq[1], 0)});
+          if(children.size() == 2 && is_bz(arena, children[0]) && is_app_n(arena, children[1], sig::ZNEG, 1) && arena.child(children[1], 0).is_var()) {
+            return arena.make(sig::ZNEQ, {mk_z(-arena.to_z(children[0])), arena.child(children[1], 0)});
           }
           // -x != k  -->  x != -k
-          if(seq.size() == 2 && is_bz(arena, seq[1]) && is_app_n(arena, seq[0], sig::ZNEG, 1) && arena.child(seq[0], 0).is_var()) {
-            return arena.make(sig::ZNEQ, {arena.child(seq[0], 0), mk_z(-arena.to_z(seq[1]))});
+          if(children.size() == 2 && is_bz(arena, children[1]) && is_app_n(arena, children[0], sig::ZNEG, 1) && arena.child(children[0], 0).is_var()) {
+            return arena.make(sig::ZNEQ, {arena.child(children[0], 0), mk_z(-arena.to_z(children[1]))});
           }
         }
         break;
       }
-      case sig::ZLT: if(is_binary_z(arena, seq)) { return t(arena.int_value(seq[0]) < arena.int_value(seq[1])); } break;
-      case sig::ZLEQ: if(is_binary_z(arena, seq)) { return t(arena.int_value(seq[0]) <= arena.int_value(seq[1])); } break;
-      case sig::ZGT: if(is_binary_z(arena, seq)) { return t(arena.int_value(seq[0]) > arena.int_value(seq[1])); } break;
-      case sig::ZGEQ: if(is_binary_z(arena, seq)) { return t(arena.int_value(seq[0]) >= arena.int_value(seq[1])); } break;
-      case sig::ZMIN: if(is_binary_z(arena, seq)) { return mk_z(battery::min(arena.int_value(seq[0]), arena.int_value(seq[1]))); } break;
-      case sig::ZMAX: if(is_binary_z(arena, seq)) { return mk_z(battery::max(arena.int_value(seq[0]), arena.int_value(seq[1]))); } break;
+      case sig::ZLT: if(is_binary_z(arena, children)) { return t(arena.int_value(children[0]) < arena.int_value(children[1])); } break;
+      case sig::ZLEQ: if(is_binary_z(arena, children)) { return t(arena.int_value(children[0]) <= arena.int_value(children[1])); } break;
+      case sig::ZGT: if(is_binary_z(arena, children)) { return t(arena.int_value(children[0]) > arena.int_value(children[1])); } break;
+      case sig::ZGEQ: if(is_binary_z(arena, children)) { return t(arena.int_value(children[0]) >= arena.int_value(children[1])); } break;
+      case sig::ZMIN: if(is_binary_z(arena, children)) { return mk_z(battery::min(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
+      case sig::ZMAX: if(is_binary_z(arena, children)) { return mk_z(battery::max(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
       case sig::ZNEG: {
-        if(seq.size() == 1 && is_bz(arena, seq[0])) {
-          return mk_z(-arena.to_z(seq[0]));
+        if(children.size() == 1 && is_bz(arena, children[0])) {
+          return mk_z(-arena.to_z(children[0]));
         }
-        if(seq.size() == 1 && is_app_n(arena, seq[0], sig::ZNEG, 1)) {
-          return arena.child(seq[0], 0);
+        if(children.size() == 1 && is_app_n(arena, children[0], sig::ZNEG, 1)) {
+          return arena.child(children[0], 0);
         }
         break;
       }
-      case sig::ZABS: if(seq.size() == 1 && is_bz(arena, seq[0])) { return mk_z(abs(arena.to_z(seq[0]))); } break;
+      case sig::ZABS: if(children.size() == 1 && is_bz(arena, children[0])) { return mk_z(abs(arena.to_z(children[0]))); } break;
       case sig::ZADD:
       case sig::ZMUL: {
         bool add = sig == sig::ZADD;
-        battery::vector<Ref, Alloc> residual(arena.get_allocator());
+        battery::vector<Term, Alloc> residual(arena.get_allocator());
         logic_int acc = add ? 0 : 1;
-        for(size_t i = 0; i < seq.size(); ++i) {
-          if(is_bz(arena, seq[i])) {
-            acc = add ? acc + arena.to_z(seq[i]) : acc * arena.to_z(seq[i]);
+        for(size_t i = 0; i < children.size(); ++i) {
+          if(is_bz(arena, children[i])) {
+            acc = add ? acc + arena.to_z(children[i]) : acc * arena.to_z(children[i]);
           }
           else {
-            residual.push_back(seq[i]);
+            residual.push_back(children[i]);
           }
         }
         if(residual.size() == 0) {
@@ -798,9 +798,9 @@ namespace impl {
         return make_or_reuse(arena, sig, residual, original);
       }
       case sig::ZSUB: {
-        if(is_binary_bz(arena, seq)) { return mk_z(arena.to_z(seq[0]) - arena.to_z(seq[1])); }
-        else if(seq.size() == 2 && is_bz(arena, seq[1]) && arena.to_z(seq[1]) == 0) { return seq[0]; }
-        else if(seq.size() == 2 && is_bz(arena, seq[0]) && arena.to_z(seq[0]) == 0) { return arena.make(sig::ZNEG, {seq[1]}); }
+        if(is_binary_bz(arena, children)) { return mk_z(arena.to_z(children[0]) - arena.to_z(children[1])); }
+        else if(children.size() == 2 && is_bz(arena, children[1]) && arena.to_z(children[1]) == 0) { return children[0]; }
+        else if(children.size() == 2 && is_bz(arena, children[0]) && arena.to_z(children[0]) == 0) { return arena.make(sig::ZNEG, {children[1]}); }
         break;
       }
       case sig::ZTDIV:
@@ -808,9 +808,9 @@ namespace impl {
       case sig::ZCDIV:
       case sig::ZEDIV: {
         // A division by zero is undefined: it is not evaluated.
-        if(is_binary_z(arena, seq) && arena.int_value(seq[1]) != 0) {
-          logic_int a = arena.int_value(seq[0]);
-          logic_int b = arena.int_value(seq[1]);
+        if(is_binary_z(arena, children) && arena.int_value(children[1]) != 0) {
+          logic_int a = arena.int_value(children[0]);
+          logic_int b = arena.int_value(children[1]);
           switch(sig) {
             case sig::ZTDIV: return mk_z(battery::tdiv(a, b));
             case sig::ZFDIV: return mk_z(battery::fdiv(a, b));
@@ -818,25 +818,25 @@ namespace impl {
             default: return mk_z(battery::ediv(a, b));
           }
         }
-        else if(seq.size() == 2 && is_bz(arena, seq[0]) && arena.to_z(seq[0]) == 0) { return mk_z(0); }
-        else if(seq.size() == 2 && is_bz(arena, seq[1]) && arena.to_z(seq[1]) == 1) { return seq[0]; }
+        else if(children.size() == 2 && is_bz(arena, children[0]) && arena.to_z(children[0]) == 0) { return mk_z(0); }
+        else if(children.size() == 2 && is_bz(arena, children[1]) && arena.to_z(children[1]) == 1) { return children[0]; }
         break;
       }
-      case sig::ZTMOD: if(is_binary_z(arena, seq) && arena.int_value(seq[1]) != 0) { return mk_z(battery::tmod(arena.int_value(seq[0]), arena.int_value(seq[1]))); } break;
-      case sig::ZFMOD: if(is_binary_z(arena, seq) && arena.int_value(seq[1]) != 0) { return mk_z(battery::fmod(arena.int_value(seq[0]), arena.int_value(seq[1]))); } break;
-      case sig::ZCMOD: if(is_binary_z(arena, seq) && arena.int_value(seq[1]) != 0) { return mk_z(battery::cmod(arena.int_value(seq[0]), arena.int_value(seq[1]))); } break;
-      case sig::ZEMOD: if(is_binary_z(arena, seq) && arena.int_value(seq[1]) != 0) { return mk_z(battery::emod(arena.int_value(seq[0]), arena.int_value(seq[1]))); } break;
+      case sig::ZTMOD: if(is_binary_z(arena, children) && arena.int_value(children[1]) != 0) { return mk_z(battery::tmod(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
+      case sig::ZFMOD: if(is_binary_z(arena, children) && arena.int_value(children[1]) != 0) { return mk_z(battery::fmod(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
+      case sig::ZCMOD: if(is_binary_z(arena, children) && arena.int_value(children[1]) != 0) { return mk_z(battery::cmod(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
+      case sig::ZEMOD: if(is_binary_z(arena, children) && arena.int_value(children[1]) != 0) { return mk_z(battery::emod(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
       case sig::ZPOW: {
-        if(is_binary_bz(arena, seq)) { return mk_z(battery::ipow(arena.to_z(seq[0]), arena.to_z(seq[1]))); }
-        else if(seq.size() == 2 && is_bz(arena, seq[1]) && arena.to_z(seq[1]) == 0) { return mk_z(1); }
+        if(is_binary_bz(arena, children)) { return mk_z(battery::ipow(arena.to_z(children[0]), arena.to_z(children[1]))); }
+        else if(children.size() == 2 && is_bz(arena, children[1]) && arena.to_z(children[1]) == 0) { return mk_z(1); }
         break;
       }
-      case sig::BOOL2INT: if(seq.size() == 1 && is_bz(arena, seq[0])) { return mk_z(arena.to_z(seq[0]) != 0 ? 1 : 0); } break;
-      case sig::INT2BOOL: if(seq.size() == 1 && is_bz(arena, seq[0])) { return t(arena.to_z(seq[0]) != 0); } break;
+      case sig::BOOL2INT: if(children.size() == 1 && is_bz(arena, children[0])) { return mk_z(arena.to_z(children[0]) != 0 ? 1 : 0); } break;
+      case sig::INT2BOOL: if(children.size() == 1 && is_bz(arena, children[0])) { return t(arena.to_z(children[0]) != 0); } break;
       case sig::IN: {
-        if(seq.size() == 2 && is_bz(arena, seq[0]) && arena.is_set(seq[1])) {
-          logic_int left = arena.to_z(seq[0]);
-          auto bounds = arena.children(seq[1]);
+        if(children.size() == 2 && is_bz(arena, children[0]) && arena.is_set(children[1])) {
+          logic_int left = arena.to_z(children[0]);
+          auto bounds = arena.children(children[1]);
           for(size_t i = 0; i < bounds.size(); i += 2) {
             if(is_bz(arena, bounds[i]) && is_bz(arena, bounds[i+1]) && left >= arena.to_z(bounds[i]) && left <= arena.to_z(bounds[i+1])) {
               return t(true);
@@ -844,49 +844,49 @@ namespace impl {
           }
           return t(false);
         }
-        else if(seq.size() == 2 && arena.is_set(seq[1]) && arena.arity(seq[1]) == 0) {
+        else if(children.size() == 2 && arena.is_set(children[1]) && arena.arity(children[1]) == 0) {
           return t(false);
         }
         break;
       }
       default: break;
     }
-    return make_or_reuse(arena, sig, seq, original);
+    return make_or_reuse(arena, sig, children, original);
   }
 }
 
-/** Syntactic simplification of `f`, bottom-up: each application of a built-in symbol is evaluated on its simplified children (see `impl::eval_seq`). */
+/** Syntactic simplification of `f`, bottom-up: each application of a built-in symbol is evaluated on its simplified children (see `impl::eval_app`). */
 template <class Alloc>
-Ref eval(FormulaArena<Alloc>& arena, Ref f) {
+Term eval(FormulaArena<Alloc>& arena, Term f) {
   if(!arena.is_app(f)) {
     return f;
   }
   size_t n = arena.arity(f);
-  battery::vector<Ref, Alloc> cs(arena.get_allocator());
+  battery::vector<Term, Alloc> cs(arena.get_allocator());
   cs.reserve(n);
   bool changed = false;
   for(size_t i = 0; i < n; ++i) {
-    Ref c = arena.child(f, i);
-    Ref e = eval(arena, c);
+    Term c = arena.child(f, i);
+    Term e = eval(arena, c);
     changed |= e != c;
     cs.push_back(e);
   }
   SymID op = arena.op(f);
   if(!is_builtin(op)) {
-    return changed ? arena.make(op, battery::span<const Ref>(cs.data(), cs.size()), false) : f;
+    return changed ? arena.make(op, battery::span<const Term>(cs.data(), cs.size()), false) : f;
   }
-  return impl::eval_seq(arena, op, cs, changed ? std::optional<Ref>() : std::optional<Ref>(f));
+  return impl::eval_app(arena, op, cs, changed ? std::optional<Term>() : std::optional<Term>(f));
 }
 
 namespace impl {
   /** Replace the roots by `rs`, where a `true` root is dropped, a `false` root makes the formula false, and a conjunction is split. */
   template <class Alloc>
-  void set_roots_simplified(FormulaArena<Alloc>& arena, const battery::vector<Ref, Alloc>& rs) {
+  void set_roots_simplified(FormulaArena<Alloc>& arena, const battery::vector<Term, Alloc>& rs) {
     arena.clear_roots();
     for(size_t i = 0; i < rs.size(); ++i) {
       if(arena.is_false(rs[i])) {
         arena.clear_roots();
-        arena.push_root(Ref::boolean(false));
+        arena.push_root(Term::boolean(false));
         return;
       }
     }
@@ -901,7 +901,7 @@ namespace impl {
 /** The stage `eval`: simplify each root of `arena` in place. */
 template <class Alloc>
 void eval(FormulaArena<Alloc>& arena) {
-  battery::vector<Ref, Alloc> rs(arena.get_allocator());
+  battery::vector<Term, Alloc> rs(arena.get_allocator());
   auto roots = arena.roots();
   rs.reserve(roots.size());
   for(size_t i = 0; i < arena.roots().size(); ++i) {
@@ -921,7 +921,7 @@ void eval(FormulaArena<Alloc>& arena) {
  *
  * To avoid traversing several times the formula, `normalize` also collects the "extra logical" formulas (extended symbols, `sig::MINIMIZE`, `sig::MAXIMIZE`) met at the top of the conjunctions, in `extra`. */
 template <class Alloc, class Alloc2>
-Ref normalize(FormulaArena<Alloc>& arena, Ref f, battery::vector<Ref, Alloc2>& extra, bool collect = true) {
+Term normalize(FormulaArena<Alloc>& arena, Term f, battery::vector<Term, Alloc2>& extra, bool collect = true) {
   if(!arena.is_app(f)) {
     return f;
   }
@@ -937,11 +937,11 @@ Ref normalize(FormulaArena<Alloc>& arena, Ref f, battery::vector<Ref, Alloc2>& e
   size_t n = arena.arity(f);
   if(sig == sig::NOT) {
     assert(n == 1);
-    Ref c = arena.child(f, 0);
+    Term c = arena.child(f, 0);
     if(c.is_var()) {
       return arena.make(sig::ZEQ, {c, arena.make_int(0)});
     }
-    Ref fi = normalize(arena, c, extra, false);
+    Term fi = normalize(arena, c, extra, false);
     auto not_f = negate(arena, fi);
     if(not_f.has_value() && !arena.equal(*not_f, f)) {
       return normalize(arena, *not_f, extra, false);
@@ -949,38 +949,38 @@ Ref normalize(FormulaArena<Alloc>& arena, Ref f, battery::vector<Ref, Alloc2>& e
     return fi == c ? f : arena.make(sig::NOT, {fi});
   }
   if(n == 2 && is_comparison(arena, f) && arena.is_constant(arena.child(f, 0))) {
-    Ref k = arena.child(f, 0);
-    Ref r = normalize(arena, arena.child(f, 1), extra, false);
+    Term k = arena.child(f, 0);
+    Term r = normalize(arena, arena.child(f, 1), extra, false);
     return arena.make(converse_comparison(sig), {r, k});
   }
   else if(n == 2 && is_comparison(arena, f) && !arena.child(f, 0).is_var() && arena.child(f, 1).is_var()) {
-    Ref v = arena.child(f, 1);
-    Ref l = normalize(arena, arena.child(f, 0), extra, false);
+    Term v = arena.child(f, 1);
+    Term l = normalize(arena, arena.child(f, 0), extra, false);
     return arena.make(converse_comparison(sig), {v, l});
   }
   else if(n == 2 && sig == sig::IN && arena.is_set(arena.child(f, 1)) && arena.arity(arena.child(f, 1)) == 1
     && arena.equal(arena.child(arena.child(f, 1), 0), arena.child(arena.child(f, 1), 1)))
   {
-    Ref x = arena.child(f, 0);
-    Ref v = arena.child(arena.child(f, 1), 0);
+    Term x = arena.child(f, 0);
+    Term v = arena.child(arena.child(f, 1), 0);
     return arena.make(instantiate_op(arena, sig::EQ, v), {x, v});
   }
-  battery::vector<Ref, Alloc> cs(arena.get_allocator());
+  battery::vector<Term, Alloc> cs(arena.get_allocator());
   cs.reserve(n);
   bool changed = false;
   for(size_t i = 0; i < n; ++i) {
-    Ref c = arena.child(f, i);
-    Ref r = normalize(arena, c, extra, collect && sig == sig::AND);
+    Term c = arena.child(f, i);
+    Term r = normalize(arena, c, extra, collect && sig == sig::AND);
     changed |= r != c;
     cs.push_back(r);
   }
-  return impl::make_or_reuse(arena, sig, cs, changed ? std::optional<Ref>() : std::optional<Ref>(f));
+  return impl::make_or_reuse(arena, sig, cs, changed ? std::optional<Term>() : std::optional<Term>(f));
 }
 
 /** The stage `normalize`: normalize each root of `arena` in place, and collect the extra-logical roots in `extra`. */
 template <class Alloc, class Alloc2>
-void normalize(FormulaArena<Alloc>& arena, battery::vector<Ref, Alloc2>& extra) {
-  battery::vector<Ref, Alloc> rs(arena.get_allocator());
+void normalize(FormulaArena<Alloc>& arena, battery::vector<Term, Alloc2>& extra) {
+  battery::vector<Term, Alloc> rs(arena.get_allocator());
   rs.reserve(arena.roots().size());
   for(size_t i = 0; i < arena.roots().size(); ++i) {
     rs.push_back(normalize(arena, arena.roots()[i], extra));
@@ -994,50 +994,50 @@ void normalize(FormulaArena<Alloc>& arena, battery::vector<Ref, Alloc2>& extra) 
 namespace impl {
   /** The interval `[l..u]` of a set as a constraint on `f`. */
   template <class Alloc>
-  Ref itv_to_formula(FormulaArena<Alloc>& arena, Ref f, Ref l, Ref u) {
+  Term itv_to_formula(FormulaArena<Alloc>& arena, Term f, Term l, Term u) {
     if(arena.equal(l, u)) {
       return arena.make(instantiate_op(arena, sig::EQ, l), {f, l});
     }
     SymID geq_sig = arena.is_set(l) ? sig::SUPSETEQ : instantiate_op(arena, sig::GEQ, l);
     SymID leq_sig = arena.is_set(l) ? sig::SUBSETEQ : instantiate_op(arena, sig::LEQ, l);
-    Ref geq = arena.make(geq_sig, {f, l});
-    Ref leq = arena.make(leq_sig, {f, u});
+    Term geq = arena.make(geq_sig, {f, l});
+    Term leq = arena.make(leq_sig, {f, u});
     return arena.make(sig::AND, {geq, leq});
   }
 }
 
 /** `t in {[l1..u1], ..., [lN..uN]}` as a disjunction of interval constraints, e.g., `t >= l1 /\ t <= u1` (`t = l1` if `l1 = u1`; the inclusion order for an interval of sets). */
 template <class Alloc>
-Ref decompose_in_constraint(FormulaArena<Alloc>& arena, Ref f) {
+Term decompose_in_constraint(FormulaArena<Alloc>& arena, Term f) {
   if(impl::is_app_n(arena, f, sig::IN, 2) && arena.is_set(arena.child(f, 1))) {
-    Ref t = arena.child(f, 0);
-    Ref set = arena.child(f, 1);
+    Term t = arena.child(f, 0);
+    Term set = arena.child(f, 1);
     size_t k = arena.arity(set);
     if(k == 1) {
       return impl::itv_to_formula(arena, t, arena.child(set, 0), arena.child(set, 1));
     }
-    battery::vector<Ref, Alloc> disjunction(arena.get_allocator());
+    battery::vector<Term, Alloc> disjunction(arena.get_allocator());
     disjunction.reserve(k);
     for(size_t i = 0; i < k; ++i) {
       disjunction.push_back(impl::itv_to_formula(arena, t, arena.child(set, 2*i), arena.child(set, 2*i + 1)));
     }
-    return arena.make(sig::OR, battery::span<const Ref>(disjunction.data(), disjunction.size()));
+    return arena.make(sig::OR, battery::span<const Term>(disjunction.data(), disjunction.size()));
   }
   return f;
 }
 
 /** `t != u` as `t < u \/ t > u` (for integer, real and polymorphic disequalities). */
 template <class Alloc>
-Ref decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Ref f) {
+Term decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Term f) {
   if(arena.is_app(f) && is_builtin(arena.op(f)) && arena.arity(f) == 2) {
     SymID sig = arena.op(f);
     if(sig == sig::ZNEQ || sig == sig::RNEQ || sig == sig::NEQ) {
       SymID lt = sig == sig::ZNEQ ? sig::ZLT : (sig == sig::RNEQ ? sig::RLT : sig::LT);
       SymID gt = sig == sig::ZNEQ ? sig::ZGT : (sig == sig::RNEQ ? sig::RGT : sig::GT);
-      Ref a = arena.child(f, 0);
-      Ref b = arena.child(f, 1);
-      Ref l = arena.make(lt, {a, b});
-      Ref g = arena.make(gt, {a, b});
+      Term a = arena.child(f, 0);
+      Term b = arena.child(f, 1);
+      Term l = arena.make(lt, {a, b});
+      Term g = arena.make(gt, {a, b});
       return arena.make(sig::OR, {l, g});
     }
   }
@@ -1050,15 +1050,15 @@ Ref decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Ref f) {
 
 /** `lhs <sig> rhs`, where `lhs` and `rhs` are terms of `src`. \return A term of `scratch`. */
 template <class A, class A2>
-Ref make_binary_like(const FormulaArena<A>& src, Ref lhs, SymID sig, Ref rhs, FormulaArena<A2>& scratch) {
-  Ref l = scratch.copy_from(src, lhs);
-  Ref r = scratch.copy_from(src, rhs);
+Term make_binary_like(const FormulaArena<A>& src, Term lhs, SymID sig, Term rhs, FormulaArena<A2>& scratch) {
+  Term l = scratch.copy_from(src, lhs);
+  Term r = scratch.copy_from(src, rhs);
   return scratch.make(sig, {l, r});
 }
 
 /** The negation of the term `f` of `src`. \return A term of `scratch`, or nothing if `f` cannot be negated. */
 template <class A, class A2>
-std::optional<Ref> negate_like(const FormulaArena<A>& src, Ref f, FormulaArena<A2>& scratch) {
+std::optional<Term> negate_like(const FormulaArena<A>& src, Term f, FormulaArena<A2>& scratch) {
   return negate(scratch, scratch.copy_from(src, f));
 }
 

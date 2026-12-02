@@ -141,12 +141,12 @@ namespace {
     Arena t;
     set_roots(t, conj({exists("a", S::Bool), exists("b", S::Bool), f}));
     ternarize(t);
-    for(Ref r : t.roots()) {
+    for(Term r : t.roots()) {
       EXPECT_FALSE(num_vars(t, r) > 1) << "reified constraint in the ternary form";
     }
     for(const auto& e : expected) {
       bool found = false;
-      for(Ref r : t.roots()) {
+      for(Term r : t.roots()) {
         found |= t.equal(r, ta, e);
       }
       EXPECT_TRUE(found);
@@ -168,7 +168,7 @@ TEST(SortedSignature, TernarizeBooleanToplevel) {
   set_roots(t, binary(exists("x", S::Int), sig::AND, var("x")));
   ternarize(t);
   bool reified = false;
-  for(Ref r : t.roots()) {
+  for(Term r : t.roots()) {
     reified |= num_vars(t, r) > 1;
   }
   EXPECT_TRUE(reified);

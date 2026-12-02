@@ -144,7 +144,7 @@ public:
    */
   /** `tnf` are terms of `arena`. */
   template <class Alloc2>
-  CUDA void initialize_tnf(int num_vars, const FormulaArena<Alloc2>& arena, battery::span<const Ref> tnf) {
+  CUDA void initialize_tnf(int num_vars, const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf) {
     initialize(num_vars, tnf.size());
     int z = 0;
     for(int i = 0; i < tnf.size(); ++i) {
@@ -158,7 +158,7 @@ public:
 public:
 
   /** The variable of the store of `f`, a variable occurrence (immediate: no arena is needed). */
-  CUDA AVar var_of(Ref f) const {
+  CUDA AVar var_of(Term f) const {
     assert(f.is_var());
     assert(env.variable_of(f.var()).has_value());
     assert(env.variable_of(f.var())->get().avar_of(store_aty).has_value());
@@ -230,7 +230,7 @@ public:
    * \return If any change has been made.
    */
   template <class Alloc2>
-  CUDA bool i_cse(const FormulaArena<Alloc2>& arena, battery::span<const Ref> tnf, SimplifierStats& stats) {
+  CUDA bool i_cse(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats) {
     auto hash = [](const std::tuple<int,SymID,int> &right_tnf) {
       return static_cast<size_t>(std::get<0>(right_tnf))
            * static_cast<size_t>(std::get<1>(right_tnf).id())
@@ -273,16 +273,16 @@ public:
    * The rewritten constraints are edited in place (their blocks are not shared). */
   template <class Alloc2>
   bool algebraic_simplify(FormulaArena<Alloc2>& arena, SimplifierStats& stats) {
-    battery::span<const Ref> tnf = arena.roots();
+    battery::span<const Term> tnf = arena.roots();
     return algebraic_simplify_impl(arena, tnf, stats,
       [&](int i, int y) {
-        Ref mul = arena.make(sig::ZMUL, {Ref::var(env.name_of(AVar{store_aty, y})), Ref::var(SymID("__CONSTANT_2"))});
+        Term mul = arena.make(sig::ZMUL, {Term::var(env.name_of(AVar{store_aty, y})), Term::var(SymID("__CONSTANT_2"))});
         arena.children_mut(arena.roots()[i])[1] = mul;
       },
       [&](int i, int x2, int y2) {
-        Ref leq = arena.make(sig::ZLEQ, {Ref::var(env.name_of(AVar{store_aty, x2})), Ref::var(env.name_of(AVar{store_aty, y2}))});
+        Term leq = arena.make(sig::ZLEQ, {Term::var(env.name_of(AVar{store_aty, x2})), Term::var(env.name_of(AVar{store_aty, y2}))});
         auto cs = arena.children_mut(arena.roots()[i]);
-        cs[0] = Ref::var(SymID("__CONSTANT_1"));
+        cs[0] = Term::var(SymID("__CONSTANT_1"));
         cs[1] = leq;
       });
   }
@@ -291,7 +291,7 @@ private:
   /** The algebraic simplifications, independent of the representation of the formulas.
    * `replace_by_mul2(i, y)` rewrites the constraint `i` into `x = y * 2`, and `replace_by_leq(i, x2, y2)` into `1 = (x2 <= y2)`. */
   template <class Alloc2, class ReplaceByMul2, class ReplaceByLeq>
-  CUDA bool algebraic_simplify_impl(const FormulaArena<Alloc2>& arena, battery::span<const Ref> tnf, SimplifierStats& stats, ReplaceByMul2&& replace_by_mul2, ReplaceByLeq&& replace_by_leq) {
+  CUDA bool algebraic_simplify_impl(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats, ReplaceByMul2&& replace_by_mul2, ReplaceByLeq&& replace_by_leq) {
     constexpr universe_type ZERO(0,0);
     constexpr universe_type ONE(1,1);
     auto& vstore = *sub;
@@ -537,7 +537,7 @@ public:
    * simplifier. */
   /** `is_entailed` is called on the constraints of `tnf`, terms of `arena`. */
   template <class Alloc2, class IsEntailed>
-  CUDA void eliminate_entailed_constraints(const FormulaArena<Alloc2>& arena, battery::span<const Ref> tnf, SimplifierStats& stats, IsEntailed&& is_entailed) {
+  CUDA void eliminate_entailed_constraints(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats, IsEntailed&& is_entailed) {
     for(int i = 0; i < tnf.size(); ++i) {
       if(!is_tnf(arena, tnf[i]) || eliminated_formulas.test(i)) {
         continue;
@@ -549,7 +549,7 @@ public:
   }
 
   template <class Alloc2>
-  CUDA void eliminate_useless_variables(const FormulaArena<Alloc2>& arena, battery::span<const Ref> tnf, SimplifierStats& stats) {
+  CUDA void eliminate_useless_variables(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats) {
     /** Keep only the variables that are representative and occur in at least one TNF constraint. */
     eliminated_variables.set();
     for(int i = 0; i < tnf.size(); ++i) {
@@ -576,34 +576,34 @@ public:
 private:
   /** The logical constraint describing the domain `u` of the variable `x`. */
   template <class Alloc2, class U>
-  Ref domain_of(FormulaArena<Alloc2>& arena, AVar x, const U& u) const {
-    if(u.is_bot()) { return Ref::boolean(false); }
-    if(u.is_top()) { return Ref::boolean(true); }
-    Ref var = Ref::var(env.name_of(x));
+  Term domain_of(FormulaArena<Alloc2>& arena, AVar x, const U& u) const {
+    if(u.is_bot()) { return Term::boolean(false); }
+    if(u.is_top()) { return Term::boolean(true); }
+    Term var = Term::var(env.name_of(x));
     if(u.lb().is_top()) {
       return arena.make(sig::ZLEQ, {var, arena.make_int(u.ub().load())});
     }
     else if(u.ub().is_top()) {
       return arena.make(sig::ZGEQ, {var, arena.make_int(u.lb().load())});
     }
-    Ref set = arena.make_set({arena.make_int(u.lb().load()), arena.make_int(u.ub().load())});
+    Term set = arena.make_set({arena.make_int(u.lb().load()), arena.make_int(u.ub().load())});
     return arena.make(sig::IN, {var, set});
   }
 
   /** The representative of the variable `f`, or its constant if it is eliminated.
    * If the variable is eliminated, but still appears in a constraint at this stage, it is an "extra" constraint not in TNF: the variable is substituted by its constant. */
   template <class Alloc2>
-  Ref substitute_var(FormulaArena<Alloc2>& arena, Ref f) const {
+  Term substitute_var(FormulaArena<Alloc2>& arena, Term f) const {
     AVar x = var_of(f);
     int root = equivalence_classes[x.vid()];
     if(x.vid() != root) {
       x = AVar{store_aty, root};
-      f = Ref::var(env.name_of(x));
+      f = Term::var(env.name_of(x));
     }
     if(eliminated_variables.test(x.vid())) {
       logic_int k = (*sub)[x.vid()].lb().load();
       if(env[x].sort.is_bool()) {
-        return Ref::boolean(k != 0);
+        return Term::boolean(k != 0);
       }
       return arena.make_int(k);
     }
@@ -614,15 +614,15 @@ public:
   /** Given any formula `f` (not necessarily in TNF), substitute in place each variable by its representative, or by its constant if it is eliminated.
    * \return `f`, or the substituted variable if `f` is a variable. */
   template <class Alloc2>
-  Ref substitute(FormulaArena<Alloc2>& arena, Ref f) const {
+  Term substitute(FormulaArena<Alloc2>& arena, Term f) const {
     if(f.is_var()) {
       return substitute_var(arena, f);
     }
     if(arena.is_app(f)) {
       size_t n = arena.arity(f);
       for(size_t i = 0; i < n; ++i) {
-        Ref c = arena.child(f, i);
-        Ref r = substitute(arena, c);
+        Term c = arena.child(f, i);
+        Term r = substitute(arena, c);
         if(r != c) {
           arena.children_mut(f)[i] = r;
         }
@@ -637,14 +637,14 @@ public:
   void deinterpret(FormulaArena<Alloc2>& arena, bool substitute) {
     if(is_bot()) {
       arena.clear_roots();
-      arena.push_root(Ref::boolean(false));
+      arena.push_root(Term::boolean(false));
       return;
     }
     if(eliminated_variables.all() || eliminated_formulas.all()) {
       arena.clear_roots();
       return;
     }
-    battery::vector<Ref, Alloc2> rs(arena.get_allocator());
+    battery::vector<Term, Alloc2> rs(arena.get_allocator());
     for(int i = 0; i < equivalence_classes.size(); ++i) {
       if(equivalence_classes[i] == i && !eliminated_variables.test(i)) {
         const auto& x = env[AVar{store_aty, i}];
@@ -654,11 +654,11 @@ public:
     }
     for(size_t i = 0; i < arena.roots().size(); ++i) {
       if(!eliminated_formulas.test(i)) {
-        Ref r = arena.roots()[i];
+        Term r = arena.roots()[i];
         rs.push_back(substitute ? this->substitute(arena, r) : r);
       }
     }
-    arena.set_roots(battery::span<const Ref>(rs.data(), rs.size()));
+    arena.set_roots(battery::span<const Term>(rs.data(), rs.size()));
   }
 };
 

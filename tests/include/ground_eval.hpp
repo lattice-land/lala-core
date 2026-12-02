@@ -24,7 +24,7 @@ using Assignment = std::unordered_map<SymID, logic_int>;
 /** The value of `t` under `a` (Booleans are 0 and 1, a formula holds when its value is not 0), or `{}` if it is undefined (e.g., a division by zero) or not supported.
  * An existential quantifier holds; the variables it declares are given by `a`. */
 template <class Alloc>
-std::optional<logic_int> ground_eval(const FormulaArena<Alloc>& arena, Ref t, const Assignment& a) {
+std::optional<logic_int> ground_eval(const FormulaArena<Alloc>& arena, Term t, const Assignment& a) {
   switch(t.kind()) {
     case TermKind::BOOL: return t.boolean() ? 1 : 0;
     case TermKind::INT: case TermKind::BIG_INT: return arena.int_value(t);
@@ -124,7 +124,7 @@ inline std::vector<Assignment> small_assignments() {
 
 /** `f` and `g` (terms of `arena`) have the same value (as formulas: zero or not) on every assignment where `f` is defined. */
 template <class Alloc>
-bool same_meaning(const FormulaArena<Alloc>& arena, Ref f, Ref g, const std::vector<Assignment>& assignments, bool as_formula = true) {
+bool same_meaning(const FormulaArena<Alloc>& arena, Term f, Term g, const std::vector<Assignment>& assignments, bool as_formula = true) {
   for(const auto& a : assignments) {
     auto vf = ground_eval(arena, f, a);
     if(!vf.has_value()) { continue; }
@@ -146,12 +146,12 @@ class RandomFormulas {
   T k() { return z(pick(7) - 3); }
 
   T nary(SymID sig, bool is_int, int depth) {
-    std::vector<Ref> cs;
+    std::vector<Term> cs;
     int n = 2 + pick(2);
     for(int i = 0; i < n; ++i) {
       cs.push_back(is_int ? int_term(depth - 1) : bool_term(depth - 1));
     }
-    return ta.make(sig, battery::span<const Ref>(cs.data(), cs.size()));
+    return ta.make(sig, battery::span<const Term>(cs.data(), cs.size()));
   }
 
 public:
@@ -195,12 +195,12 @@ public:
       case 9: {
         T e = int_term(depth - 1);
         int l = pick(5) - 2;
-        std::vector<Ref> bounds = {ta.make_int(l), ta.make_int(l + pick(2))};
+        std::vector<Term> bounds = {ta.make_int(l), ta.make_int(l + pick(2))};
         if(pick(2)) {
           bounds.push_back(ta.make_int(l + 2));
           bounds.push_back(ta.make_int(l + 3));
         }
-        T set = ta.make_set(battery::span<const Ref>(bounds.data(), bounds.size()));
+        T set = ta.make_set(battery::span<const Term>(bounds.data(), bounds.size()));
         return binary(e, sig::IN, set);
       }
       case 10: { T x = ivar(); T y = ivar(); SymID s = pick(2) ? sig::ZEQ : sig::ZNEQ; return binary(binary(x, sig::ZADD, unary(sig::ZNEG, y)), s, z(0)); }

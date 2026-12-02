@@ -12,13 +12,13 @@ using namespace battery;
 using Arena = FormulaArena<managed_allocator>;
 
 /** The sum of the integer constants of `t` and the number of variable occurrences. */
-__device__ void visit(const Arena& a, Ref t, long long& sum, int& vars) {
+__device__ void visit(const Arena& a, Term t, long long& sum, int& vars) {
   switch(t.kind()) {
     case TermKind::INT:
     case TermKind::BIG_INT: sum += a.int_value(t); break;
     case TermKind::VAR: ++vars; break;
     case TermKind::APP: {
-      for(Ref c : a.children(t)) {
+      for(Term c : a.children(t)) {
         visit(a, c, sum, vars);
       }
       break;
@@ -44,7 +44,7 @@ __global__ void read_kernel(const Arena* arena, long long* sum, int* vars, int* 
   for(size_t i = 0; i < roots.size(); ++i) {
     *binaries += arena->is_binary(roots[i]);
     visit(*arena, roots[i], *sum, *vars);
-    // The kind is read from the reference, and the built-in symbols are usable on the device.
+    // The kind is read from the term itself, and the built-in symbols are usable on the device.
     if(roots[i].kind() == TermKind::APP && (arena->op(roots[i]) == sig::ZLEQ || arena->op(roots[i]) == sig::ZGEQ)) {
       ++*comparisons;
     }
@@ -61,7 +61,7 @@ __global__ void edit_kernel(Arena* arena) {
       auto cs = arena->children_mut(roots[i]);
       for(size_t j = 0; j < cs.size(); ++j) {
         if(cs[j].is_small_int()) {
-          cs[j] = Ref::small_int(2 * cs[j].small_int_value());
+          cs[j] = Term::small_int(2 * cs[j].small_int_value());
         }
       }
     }
@@ -70,8 +70,8 @@ __global__ void edit_kernel(Arena* arena) {
 
 int main() {
   auto arena = make_unique<Arena, managed_allocator>();
-  Ref x = Ref::var(SymID("gpu_x"));
-  Ref y = Ref::var(SymID("gpu_y"));
+  Term x = Term::var(SymID("gpu_x"));
+  Term y = Term::var(SymID("gpu_y"));
   arena->push_root(arena->make_exists(SymID("gpu_x"), Sort<managed_allocator>(Sort<managed_allocator>::Int)));
   arena->push_root(arena->make(sig::ZLEQ, {x, arena->make_int(10)}));
   arena->push_root(arena->make(sig::ZEQ, {x, arena->make(sig::ZADD, {y, arena->make_int(5)})}));

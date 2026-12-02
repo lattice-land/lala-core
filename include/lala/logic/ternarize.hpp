@@ -10,14 +10,14 @@ namespace lala {
 
 /** The constants of the ternary form are named variables `__CONSTANT_<k>` (`__CONSTANT_m<k>` for `-k`).
  * The temporary variables are anonymous (see `SymID::fresh`). A variable is immediate: no arena is needed. */
-inline bool is_constant_var(Ref x) {
+inline bool is_constant_var(Term x) {
   if(x.is_var() && x.var().is_named()) {
     return x.var().str().starts_with("__CONSTANT_");
   }
   return false;
 }
 
-inline int value_of_constant(Ref x) {
+inline int value_of_constant(Term x) {
   assert(is_constant_var(x));
   std::string varname = x.var().str().substr(11);
   varname[0] = varname[0] == 'm' ? '-' : varname[0];
@@ -26,7 +26,7 @@ inline int value_of_constant(Ref x) {
 
 /** `x = (y <op> z)` (or `x <=> (y <op> z)`) where `x`, `y` and `z` are variables. */
 template <class Alloc>
-CUDA bool is_tnf(const FormulaArena<Alloc>& arena, Ref f) {
+CUDA bool is_tnf(const FormulaArena<Alloc>& arena, Term f) {
   return arena.is_binary(f) && arena.child(f, 0).is_var() &&
     (arena.op(f) == sig::ZEQ || arena.op(f) == sig::EQUIV) &&
     arena.is_binary(arena.child(f, 1)) && arena.child(f, 1, 0).is_var() &&
@@ -46,11 +46,11 @@ namespace impl {
 
 /** A constraint is in extended ternary form if it is either unary (without `sig::NEQ`, `sig::IN`) or of the form `x = (y <op> z)`. */
 template <class Alloc>
-bool is_extended_ternary_form(const FormulaArena<Alloc>& arena, Ref f) {
+bool is_extended_ternary_form(const FormulaArena<Alloc>& arena, Term f) {
   using impl::is_neq;
   using impl::is_ternary_op;
   int vars = num_vars(arena, f);
-  auto is_var_op_var = [&](Ref g) {
+  auto is_var_op_var = [&](Term g) {
     return arena.is_binary(g) && is_ternary_op(arena.op(g)) && arena.child(g, 0).is_var() && arena.child(g, 1).is_var();
   };
   if(vars == 1) {
@@ -60,8 +60,8 @@ bool is_extended_ternary_form(const FormulaArena<Alloc>& arena, Ref f) {
     if(!arena.is_binary(f) || is_neq(arena.op(f)) || arena.op(f) == sig::IN) {
       return false;
     }
-    Ref l = arena.child(f, 0);
-    Ref r = arena.child(f, 1);
+    Term l = arena.child(f, 0);
+    Term r = arena.child(f, 1);
     return (l.is_var() || r.is_var()) && (arena.is_constant(l) || arena.is_constant(r));
   }
   return vars == 3 && arena.is_binary(f) && arena.op(f) == sig::ZEQ &&
@@ -83,8 +83,8 @@ public:
 private:
   arena_type& arena;
   const Env& env;
-  battery::vector<Ref, Alloc> conjunction;
-  battery::vector<Ref, Alloc> existentials;
+  battery::vector<Term, Alloc> conjunction;
+  battery::vector<Term, Alloc> existentials;
   /** `exists_pos[s]` is the position in `existentials` of the variable whose symbol has the identifier `s`, or -1.
    * Symbols are dense (see `SymbolTable`), so this costs 4 bytes per symbol instead of a hash map entry. */
   std::vector<int> exists_pos;
@@ -104,20 +104,20 @@ private:
     return {};
   }
 
-  Ref mk(SymID sig, std::initializer_list<Ref> cs) { return arena.make(sig, cs); }
-  Ref k(logic_int v) { return arena.make_int(v); }
+  Term mk(SymID sig, std::initializer_list<Term> cs) { return arena.make(sig, cs); }
+  Term k(logic_int v) { return arena.make_int(v); }
 
-  Ref introduce_var(SymID var_name, const Sort<Alloc>& sort) {
+  Term introduce_var(SymID var_name, const Sort<Alloc>& sort) {
     assert(!env.contains(var_name));
     assert(!exists_pos_of(var_name).has_value());
     existentials.push_back(arena.make_exists(var_name, sort));
     set_exists_pos(var_name, existentials.size() - 1);
-    return Ref::var(var_name);
+    return Term::var(var_name);
   }
 
   /** Temporary variables are anonymous: they take no space in the `SymbolTable`. */
-  Ref introduce_int_var() { return introduce_var(SymID::fresh(), Sort<Alloc>(Sort<Alloc>::Int)); }
-  Ref introduce_bool_var() { return introduce_var(SymID::fresh(), Sort<Alloc>(Sort<Alloc>::Bool)); }
+  Term introduce_int_var() { return introduce_var(SymID::fresh(), Sort<Alloc>(Sort<Alloc>::Int)); }
+  Term introduce_bool_var() { return introduce_var(SymID::fresh(), Sort<Alloc>(Sort<Alloc>::Bool)); }
 
 public:
   /** The environment is helpful to recover the sort of the free variables. */
@@ -125,15 +125,15 @@ public:
 
   /** The variable `__CONSTANT_<k>`, which is equal to the constant `f` (an integer or a Boolean).
    * If this variable already exists, it is returned. */
-  Ref ternarize_constant(Ref f) {
+  Term ternarize_constant(Term f) {
     logic_int index = arena.to_z(f);
     std::string name = "__CONSTANT_" + (index < 0 ? std::string("m") : std::string("")) + std::to_string(abs(index));
     SymID var_name(name);
     if(exists_pos_of(var_name).has_value() || env.contains(var_name)) {
-      return Ref::var(var_name);
+      return Term::var(var_name);
     }
     auto sort = arena.sort(f);
-    Ref var = introduce_var(var_name, *sort);
+    Term var = introduce_var(var_name, *sort);
     conjunction.push_back(mk(sig::ZEQ, {var, f}));
     return var;
   }
@@ -141,12 +141,12 @@ public:
 private:
   /** Push a unary constraint if the ternary constraint `x = y <s> z` can be simplified,
    * i.e., `1 <=> y <= z`, `0 <=> y <= z` or `1 <=> y == z` where `y` or `z` is a constant. */
-  bool simplify_to_unary(Ref x, Ref y, SymID s, Ref z) {
+  bool simplify_to_unary(Term x, Term y, SymID s, Term z) {
     if(is_constant_var(x) && (is_constant_var(y) || is_constant_var(z)) &&
       (s == sig::ZLEQ || (s == sig::ZEQ && value_of_constant(x) == 1)))
     {
-      Ref yv = is_constant_var(y) ? k(value_of_constant(y)) : y;
-      Ref zv = is_constant_var(z) ? k(value_of_constant(z)) : z;
+      Term yv = is_constant_var(y) ? k(value_of_constant(y)) : y;
+      Term zv = is_constant_var(z) ? k(value_of_constant(z)) : z;
       if(value_of_constant(x) == 0) {
         conjunction.push_back(mk(sig::ZGT, {yv, zv}));
       }
@@ -159,7 +159,7 @@ private:
   }
 
   /** Push the ternary constraint `x = y <s> z`, and return `x`. */
-  Ref push_ternary(Ref x, Ref y, SymID s, Ref z) {
+  Term push_ternary(Term x, Term y, SymID s, Term z) {
     if(simplify_to_unary(x, y, s, z)) {
       return x;
     }
@@ -172,13 +172,13 @@ private:
     return x;
   }
 
-  Ref ternarize_unary(Ref f, bool toplevel = false) {
-    Ref x = ternarize(arena.child(f, 0));
+  Term ternarize_unary(Term f, bool toplevel = false) {
+    Term x = ternarize(arena.child(f, 0));
     SymID s = arena.op(f);
     switch(s) {
       // -x ~~> t = 0 - x
       case sig::ZNEG: {
-        Ref t = push_ternary(introduce_int_var(), ternarize(k(0)), sig::ZSUB, x);
+        Term t = push_ternary(introduce_int_var(), ternarize(k(0)), sig::ZSUB, x);
         if(toplevel) {
           return ternarize(mk(sig::ZNEQ, {t, k(0)}), true);
         }
@@ -186,8 +186,8 @@ private:
       }
       // |x| ~~> t1 = 0 - x /\ t2 = max(x, t1) /\ t2 >= 0
       case sig::ZABS: {
-        Ref t1 = ternarize(mk(sig::ZNEG, {x}));
-        Ref t2 = introduce_int_var();
+        Term t1 = ternarize(mk(sig::ZNEG, {x}));
+        Term t2 = introduce_int_var();
         compute(mk(sig::ZEQ, {t2, mk(sig::ZMAX, {x, t1})}));
         compute(mk(sig::ZGEQ, {t2, k(0)}));
         if(toplevel) {
@@ -227,7 +227,7 @@ private:
     }
   }
 
-  bool is_boolean(Ref f) {
+  bool is_boolean(Term f) {
     assert(f.is_var());
     auto pos = exists_pos_of(f.var());
     if(pos.has_value()) {
@@ -243,14 +243,14 @@ private:
 
   /** Let `t` be a variable in a logical context, e.g. `X \/ Y`.
    * If `t` is an integer, the semantics is that `t` is true whenever `t != 0`, and not only when `t == 1`. */
-  Ref booleanize(Ref t, SymID s) {
+  Term booleanize(Term t, SymID s) {
     if(is_logical(s) && !is_boolean(t)) {
       return ternarize(mk(sig::ZNEQ, {t, k(0)}));
     }
     return t;
   }
 
-  Ref ternarize_binary(Ref f, bool toplevel) {
+  Term ternarize_binary(Term f, bool toplevel) {
     if(arena.op(f) == sig::IN && arena.child(f, 0).is_var() && arena.is_set(arena.child(f, 1))) {
       if(toplevel) {
         compute(decompose_in_constraint(arena, f));
@@ -260,15 +260,15 @@ private:
         if(arena.arity(arena.child(f, 1)) > 1) {
           conjunction.push_back(f);
         }
-        return Ref::boolean(true);
+        return Term::boolean(true);
       }
       else {
         return ternarize(decompose_in_constraint(arena, f), toplevel);
       }
     }
-    Ref t0;
-    Ref t1;
-    Ref t2;
+    Term t0;
+    Term t1;
+    Term t2;
     bool almost_ternary = false;
     // We first handle "almost ternarized" constraints.
     // If the symbol is already an equality with a variable on one side, we only need to ternarize the other half: `t0` is this variable.
@@ -359,12 +359,12 @@ private:
     }
   }
 
-  std::pair<Ref, Ref> binarize_middle(Ref f) {
+  std::pair<Term, Term> binarize_middle(Term f) {
     size_t n = arena.arity(f);
     assert(n > 2);
     SymID s = arena.op(f);
-    battery::vector<Ref, Alloc> left(arena.get_allocator());
-    battery::vector<Ref, Alloc> right(arena.get_allocator());
+    battery::vector<Term, Alloc> left(arena.get_allocator());
+    battery::vector<Term, Alloc> right(arena.get_allocator());
     size_t i;
     for(i = 0; i < n / 2; ++i) {
       left.push_back(arena.child(f, i));
@@ -372,28 +372,28 @@ private:
     for(; i < n; ++i) {
       right.push_back(arena.child(f, i));
     }
-    Ref l = left.size() == 1 ? left.back() : arena.make(s, battery::span<const Ref>(left.data(), left.size()));
-    Ref r = right.size() == 1 ? right.back() : arena.make(s, battery::span<const Ref>(right.data(), right.size()));
-    Ref tl = ternarize(l);
-    Ref tr = ternarize(r);
+    Term l = left.size() == 1 ? left.back() : arena.make(s, battery::span<const Term>(left.data(), left.size()));
+    Term r = right.size() == 1 ? right.back() : arena.make(s, battery::span<const Term>(right.data(), right.size()));
+    Term tl = ternarize(l);
+    Term tr = ternarize(r);
     return {tl, tr};
   }
 
-  Ref ternarize_nary(Ref f, bool toplevel) {
+  Term ternarize_nary(Term f, bool toplevel) {
     SymID s = arena.op(f);
     size_t n = arena.arity(f);
     if(is_associative(s)) {
       auto [t1, t2] = binarize_middle(f);
       return ternarize(mk(s, {t1, t2}), toplevel);
     }
-    Ref tmp = ternarize(mk(s, {arena.child(f, 0), arena.child(f, 1)}));
+    Term tmp = ternarize(mk(s, {arena.child(f, 0), arena.child(f, 1)}));
     for(size_t i = 2; i + 1 < n; i++) {
       tmp = ternarize(mk(s, {tmp, arena.child(f, i)}));
     }
     return ternarize(mk(s, {tmp, arena.child(f, n - 1)}), toplevel);
   }
 
-  Ref ternarize(Ref f, bool toplevel = false) {
+  Term ternarize(Term f, bool toplevel = false) {
     if(f.is_var()) {
       if(toplevel) {
         // A Boolean variable is in {0,1}, hence it holds when `f = 1`.
@@ -410,10 +410,10 @@ private:
       if(toplevel) {
         // A false constraint makes the formula unsatisfiable: it must be kept (a true constraint can be dropped).
         if(arena.to_z(f) == 0) {
-          conjunction.push_back(Ref::boolean(false));
-          return Ref::boolean(false);
+          conjunction.push_back(Term::boolean(false));
+          return Term::boolean(false);
         }
-        return Ref::boolean(true);
+        return Term::boolean(true);
       }
       return ternarize_constant(f);
     }
@@ -436,7 +436,7 @@ private:
   }
 
 public:
-  void compute(Ref f) {
+  void compute(Term f) {
     if(arena.is_app_of(f, sig::AND)) {
       size_t n = arena.arity(f);
       for(size_t i = 0; i < n; ++i) {
@@ -485,7 +485,7 @@ void ternarize(FormulaArena<Alloc>& arena, const Env& env = Env(), const std::ve
   for(int c : constants) {
     ternarizer.ternarize_constant(arena.make_int(c));
   }
-  battery::vector<Ref, Alloc> input(arena.get_allocator());
+  battery::vector<Term, Alloc> input(arena.get_allocator());
   input.reserve(arena.roots().size());
   for(size_t i = 0; i < arena.roots().size(); ++i) {
     input.push_back(arena.roots()[i]);

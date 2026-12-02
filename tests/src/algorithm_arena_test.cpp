@@ -15,20 +15,20 @@ namespace {
   /** Formulas built in an arena, without flattening (to see what the algorithms do). */
   struct Builder {
     Arena a;
-    Ref x = Ref::var(SymID("x"));
-    Ref y = Ref::var(SymID("y"));
-    Ref z = Ref::var(SymID("z"));
-    Ref b = Ref::var(SymID("b"));
-    Ref t = Ref::boolean(true);
-    Ref f = Ref::boolean(false);
-    Ref k(logic_int v) { return a.make_int(v); }
-    Ref op(SymID s, std::initializer_list<Ref> cs) { return a.make(s, cs, false); }
-    Ref set(std::initializer_list<logic_int> bounds) {
-      battery::vector<Ref> bs;
+    Term x = Term::var(SymID("x"));
+    Term y = Term::var(SymID("y"));
+    Term z = Term::var(SymID("z"));
+    Term b = Term::var(SymID("b"));
+    Term t = Term::boolean(true);
+    Term f = Term::boolean(false);
+    Term k(logic_int v) { return a.make_int(v); }
+    Term op(SymID s, std::initializer_list<Term> cs) { return a.make(s, cs, false); }
+    Term set(std::initializer_list<logic_int> bounds) {
+      battery::vector<Term> bs;
       for(auto v : bounds) { bs.push_back(a.make_int(v)); }
-      return a.make_set(battery::span<const Ref>(bs.data(), bs.size()));
+      return a.make_set(battery::span<const Term>(bs.data(), bs.size()));
     }
-    ::testing::AssertionResult same(Ref actual, Ref expected) {
+    ::testing::AssertionResult same(Term actual, Term expected) {
       if(a.equal(actual, expected)) { return ::testing::AssertionSuccess(); }
       ::testing::internal::CaptureStdout();
       a.print(actual);
@@ -43,7 +43,7 @@ namespace {
 
 TEST(ArenaEval, Logical) {
   Builder B;
-  Ref p = B.op(sig::ZLEQ, {B.x, B.k(1)});
+  Term p = B.op(sig::ZLEQ, {B.x, B.k(1)});
   EXPECT_TRUE(B.same(eval(B.a, B.op(sig::AND, {p, B.t})), p));
   EXPECT_TRUE(B.same(eval(B.a, B.op(sig::AND, {p, B.f})), B.f));
   EXPECT_TRUE(B.same(eval(B.a, B.op(sig::AND, {B.t, B.t})), B.t));
@@ -91,10 +91,10 @@ TEST(ArenaEval, Arithmetic) {
   EXPECT_TRUE(B.same(eval(B.a, B.op(sig::INT2BOOL, {B.k(0)})), B.f));
   // A division or a modulo by zero is undefined: it is not evaluated.
   for(SymID sig : {sig::ZTDIV, sig::ZFDIV, sig::ZCDIV, sig::ZEDIV, sig::ZTMOD, sig::ZFMOD, sig::ZCMOD, sig::ZEMOD}) {
-    Ref d = B.op(sig, {B.k(3), B.k(0)});
+    Term d = B.op(sig, {B.k(3), B.k(0)});
     EXPECT_EQ(eval(B.a, d), d);
   }
-  // Results that do not fit in a reference.
+  // Results that do not fit in a `Term`.
   EXPECT_EQ(B.a.int_value(eval(B.a, B.op(sig::ZMUL, {B.k(1 << 20), B.k(1 << 20)}))), logic_int(1) << 40);
 }
 
@@ -117,21 +117,21 @@ TEST(ArenaEval, Comparisons) {
 
 TEST(ArenaEval, UnchangedFormulasAreNotCopied) {
   Builder B;
-  Ref f = B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZEQ, {B.x, B.op(sig::ZADD, {B.y, B.k(2)})}), B.op(SymID("search"), {B.x})});
+  Term f = B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZEQ, {B.x, B.op(sig::ZADD, {B.y, B.k(2)})}), B.op(SymID("search"), {B.x})});
   size_t bytes = B.a.bytes();
   EXPECT_EQ(eval(B.a, f), f);
   EXPECT_EQ(B.a.bytes(), bytes);
   // A nested conjunction is merged, hence rebuilt.
-  Ref g = B.op(sig::AND, {B.b, B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZGEQ, {B.x, B.k(0)})})});
-  Ref eg = eval(B.a, g);
+  Term g = B.op(sig::AND, {B.b, B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZGEQ, {B.x, B.k(0)})})});
+  Term eg = eval(B.a, g);
   EXPECT_EQ(B.a.arity(eg), 3);
 }
 
 TEST(ArenaEval, Stage) {
   Builder B;
-  Ref p = B.op(sig::ZLEQ, {B.x, B.k(1)});
-  Ref q = B.op(sig::ZLEQ, {B.y, B.k(2)});
-  Ref r = B.op(sig::ZLEQ, {B.z, B.k(3)});
+  Term p = B.op(sig::ZLEQ, {B.x, B.k(1)});
+  Term q = B.op(sig::ZLEQ, {B.y, B.k(2)});
+  Term r = B.op(sig::ZLEQ, {B.z, B.k(3)});
   B.a.push_root(p);
   B.a.push_root(B.op(sig::AND, {B.t, B.op(sig::ZLEQ, {B.k(1), B.k(2)})}));
   B.a.push_root(B.op(sig::AND, {q, B.op(sig::OR, {r, B.f})}), false);
@@ -156,8 +156,8 @@ TEST(ArenaEval, Stage) {
 
 TEST(ArenaNegate, Rules) {
   Builder B;
-  Ref p = B.op(sig::ZLEQ, {B.x, B.k(1)});
-  Ref q = B.op(sig::ZEQ, {B.y, B.k(2)});
+  Term p = B.op(sig::ZLEQ, {B.x, B.k(1)});
+  Term q = B.op(sig::ZEQ, {B.y, B.k(2)});
   EXPECT_TRUE(B.same(*negate(B.a, p), B.op(sig::ZGT, {B.x, B.k(1)})));
   EXPECT_TRUE(B.same(*negate(B.a, q), B.op(sig::ZNEQ, {B.y, B.k(2)})));
   EXPECT_TRUE(B.same(*negate(B.a, B.op(sig::EQ, {B.b, B.t})), B.op(sig::EQ, {B.b, B.f})));
@@ -166,7 +166,7 @@ TEST(ArenaNegate, Rules) {
   EXPECT_TRUE(B.same(*negate(B.a, B.b), B.op(sig::NOT, {B.b})));
   EXPECT_TRUE(B.same(*negate(B.a, B.op(sig::NOT, {p})), p));
   EXPECT_TRUE(B.same(*negate(B.a, B.t), B.f));
-  Ref in = B.op(sig::IN, {B.x, B.set({1, 3})});
+  Term in = B.op(sig::IN, {B.x, B.set({1, 3})});
   EXPECT_TRUE(B.same(*negate(B.a, in), B.op(sig::NOT, {in})));
   EXPECT_FALSE(negate(B.a, B.op(sig::ZADD, {B.x, B.y})).has_value());
   EXPECT_FALSE(negate(B.a, B.op(sig::AND, {p, B.op(sig::XOR, {B.b, B.t})})).has_value());
@@ -174,20 +174,20 @@ TEST(ArenaNegate, Rules) {
 
 TEST(ArenaNormalize, Rules) {
   Builder B;
-  battery::vector<Ref> extra;
+  battery::vector<Term> extra;
   EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::NOT, {B.b}), extra), B.op(sig::ZEQ, {B.b, B.k(0)})));
   EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::NOT, {B.op(sig::ZLEQ, {B.x, B.k(1)})}), extra), B.op(sig::ZGT, {B.x, B.k(1)})));
   EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::ZLEQ, {B.k(3), B.x}), extra), B.op(sig::ZGEQ, {B.x, B.k(3)})));
   EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::ZLT, {B.op(sig::ZADD, {B.x, B.k(1)}), B.y}), extra), B.op(sig::ZGT, {B.y, B.op(sig::ZADD, {B.x, B.k(1)})})));
   EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::IN, {B.x, B.set({2, 2})}), extra), B.op(sig::ZEQ, {B.x, B.k(2)})));
   // `not` of a formula without negation stays.
-  Ref nx = B.op(sig::NOT, {B.op(sig::XOR, {B.b, B.t})});
+  Term nx = B.op(sig::NOT, {B.op(sig::XOR, {B.b, B.t})});
   EXPECT_TRUE(B.same(normalize(B.a, nx, extra), nx));
   EXPECT_TRUE(extra.empty());
   // The objectives and the extended symbols are collected at the top of conjunctions only.
-  Ref min = B.op(sig::MINIMIZE, {B.x});
-  Ref search = B.op(SymID("search"), {B.x});
-  Ref inner = B.op(SymID("inner"), {});
+  Term min = B.op(sig::MINIMIZE, {B.x});
+  Term search = B.op(SymID("search"), {B.x});
+  Term inner = B.op(SymID("inner"), {});
   normalize(B.a, B.op(sig::AND, {min, B.op(sig::AND, {search}), B.op(sig::OR, {B.b, inner})}), extra);
   ASSERT_EQ(extra.size(), 2);
   EXPECT_EQ(extra[0], min);
@@ -196,12 +196,12 @@ TEST(ArenaNormalize, Rules) {
 
 TEST(ArenaNormalize, Stage) {
   Builder B;
-  Ref min = B.op(sig::MINIMIZE, {B.x});
+  Term min = B.op(sig::MINIMIZE, {B.x});
   B.a.push_root(B.op(sig::ZLEQ, {B.k(3), B.x}));
   B.a.push_root(min);
   B.a.push_root(B.op(sig::ZEQ, {B.y, B.k(2)}));
-  battery::vector<Ref> extra;
-  Ref unchanged = B.a.roots()[2];
+  battery::vector<Term> extra;
+  Term unchanged = B.a.roots()[2];
   normalize(B.a, extra);
   ASSERT_EQ(B.a.roots().size(), 3);
   EXPECT_TRUE(B.same(B.a.roots()[0], B.op(sig::ZGEQ, {B.x, B.k(3)})));
@@ -216,7 +216,7 @@ TEST(ArenaDecompose, Rules) {
     B.op(sig::OR, {B.op(sig::AND, {B.op(sig::ZGEQ, {B.x, B.k(1)}), B.op(sig::ZLEQ, {B.x, B.k(3)})}), B.op(sig::ZEQ, {B.x, B.k(5)})})));
   EXPECT_TRUE(B.same(decompose_in_constraint(B.a, B.op(sig::IN, {B.x, B.set({2, 2})})), B.op(sig::ZEQ, {B.x, B.k(2)})));
   EXPECT_TRUE(B.same(decompose_arith_neq_constraint(B.a, B.op(sig::ZNEQ, {B.x, B.y})), B.op(sig::OR, {B.op(sig::ZLT, {B.x, B.y}), B.op(sig::ZGT, {B.x, B.y})})));
-  Ref p = B.op(sig::ZLEQ, {B.x, B.y});
+  Term p = B.op(sig::ZLEQ, {B.x, B.y});
   EXPECT_EQ(decompose_arith_neq_constraint(B.a, p), p);
   EXPECT_EQ(decompose_in_constraint(B.a, p), p);
   EXPECT_TRUE(B.same(make_v_op_z(B.a, SymID("x"), sig::ZLEQ, 4), B.op(sig::ZLEQ, {B.x, B.k(4)})));
@@ -230,11 +230,11 @@ TEST(ArenaAlgorithms, SameMeaning) {
   for(int i = 0; i < 300; ++i) {
     T f = gen.bool_term(4);
     Arena a;
-    Ref r = a.copy_from(ta, f);
-    Ref e = eval(a, r);
+    Term r = a.copy_from(ta, f);
+    Term e = eval(a, r);
     EXPECT_TRUE(same_meaning(a, r, e, assignments)) << "eval";
-    battery::vector<Ref> extra;
-    Ref n = normalize(a, r, extra);
+    battery::vector<Term> extra;
+    Term n = normalize(a, r, extra);
     EXPECT_TRUE(same_meaning(a, r, n, assignments)) << "normalize";
     auto neg = negate(a, r);
     if(neg.has_value()) {
@@ -244,7 +244,7 @@ TEST(ArenaAlgorithms, SameMeaning) {
     EXPECT_TRUE(same_meaning(a, r, decompose_arith_neq_constraint(a, r), assignments)) << "decompose_neq";
     // The integer terms keep their value.
     T g = gen.int_term(3);
-    Ref rg = a.copy_from(ta, g);
+    Term rg = a.copy_from(ta, g);
     EXPECT_TRUE(same_meaning(a, rg, eval(a, rg), assignments, false)) << "eval of an integer term";
   }
 }
