@@ -4,7 +4,6 @@
 #include "ast.hpp"
 #include "env.hpp"
 #include "algorithm.hpp"
-#include "formula_arena.hpp"
 
 namespace lala {
 

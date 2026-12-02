@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
-#include "lala/logic/formula_arena.hpp"
+#include "lala/logic/ast.hpp"
 #include "ground_eval.hpp"
 
 using namespace lala;

@@ -9,7 +9,6 @@
 #include <unordered_map>
 #include "ast.hpp"
 #include "env.hpp"
-#include "formula_arena.hpp"
 
 /** This file checks that a formula is well-formed with respect to the sorted signature (the built-in symbols of `sig`).
  * The sort of each variable is given by an existential quantifier occurring in the formula, or by the environment.

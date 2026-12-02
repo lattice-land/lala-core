@@ -4,7 +4,7 @@
 #include <cstdio>
 #include "battery/allocator.hpp"
 #include "battery/unique_ptr.hpp"
-#include "lala/logic/formula_arena.hpp"
+#include "lala/logic/ast.hpp"
 
 using namespace lala;
 using namespace battery;

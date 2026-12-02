@@ -9,7 +9,7 @@
 #include <vector>
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
-#include "lala/logic/formula_arena.hpp"
+#include "lala/logic/ast.hpp"
 #include "builders.hpp"
 
 /** Test helpers to check that a transformation preserves the meaning of a formula:

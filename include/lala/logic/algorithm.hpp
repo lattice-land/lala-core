@@ -4,7 +4,6 @@
 #define LALA_CORE_ALGORITHM_HPP
 
 #include "ast.hpp"
-#include "formula_arena.hpp"
 #include <map>
 #include <optional>
 #include <unordered_map>

@@ -7,7 +7,7 @@
 #include <vector>
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
-#include "lala/logic/formula_arena.hpp"
+#include "lala/logic/ast.hpp"
 
 /** Small builders of formulas for the tests: they write in a single arena, `test_arena()` (also named `ta`), which lives as long as the test program,
  * and return the new term. The tests that check the content of an arena (its size, its roots) use their own arena. */

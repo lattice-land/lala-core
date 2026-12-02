@@ -4,7 +4,7 @@
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
 #include "lala/logic/ternarize.hpp"
-#include "lala/logic/formula_arena.hpp"
+#include "lala/logic/ast.hpp"
 #include "builders.hpp"
 
 using namespace lala;

@@ -138,3 +138,17 @@ TEST(SymID, BuiltinIdentifiersAreReserved) {
   EXPECT_GE(SymID::fresh().id(), NUM_BUILTIN_SYMBOLS);
   EXPECT_GE(SymbolTable::instance().size(), static_cast<size_t>(NUM_BUILTIN_SYMBOLS));
 }
+
+TEST(SymID, BatteryPrint) {
+  // A built-in symbol is printed with its notation, any other symbol with its name.
+  auto printed = [](SymID s) {
+    ::testing::internal::CaptureStdout();
+    battery::print(s);
+    return ::testing::internal::GetCapturedStdout();
+  };
+  EXPECT_EQ(printed(sig::ZADD), "+");
+  EXPECT_EQ(printed(sig::AND), string_of_sig(sig::AND));
+  EXPECT_EQ(printed(SymID("symbol_test_printed")), "symbol_test_printed");
+  SymID t = SymID::fresh();
+  EXPECT_EQ(printed(t), t.to_string());
+}
