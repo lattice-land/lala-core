@@ -33,16 +33,23 @@ __device__ void visit(const T& t, long long& sum, int& vars) {
   }
 }
 
-__global__ void read_kernel(const Arena* arena, long long* sum, int* vars, int* binaries) {
+__global__ void read_kernel(const Arena* arena, long long* sum, int* vars, int* binaries, long long* nested, int* comparisons) {
   *sum = 0;
   *vars = 0;
   *binaries = 0;
+  *comparisons = 0;
   auto roots = arena->roots();
   for(size_t i = 0; i < roots.size(); ++i) {
     T t(*arena, roots[i]);
     *binaries += t.is_binary();
     visit(t, *sum, *vars);
+    // The kind is read from the reference, and the built-in symbols are usable on the device.
+    if(roots[i].kind() == TermKind::APP && (arena->op(roots[i]) == sig::ZLEQ || arena->op(roots[i]) == sig::ZGEQ)) {
+      ++*comparisons;
+    }
   }
+  // `x = y + 5`: the second child of the second child.
+  *nested = arena->int_value(arena->child(roots[2], 1, 1));
 }
 
 /** In-place edits on the device: replace every integer child of a root by its double. */
@@ -72,11 +79,14 @@ int main() {
   auto sum = make_unique<long long, managed_allocator>(0);
   auto vars = make_unique<int, managed_allocator>(0);
   auto binaries = make_unique<int, managed_allocator>(0);
-  read_kernel<<<1, 1>>>(arena.get(), sum.get(), vars.get(), binaries.get());
+  auto nested = make_unique<long long, managed_allocator>(0);
+  auto comparisons = make_unique<int, managed_allocator>(0);
+  read_kernel<<<1, 1>>>(arena.get(), sum.get(), vars.get(), binaries.get(), nested.get(), comparisons.get());
   CUDAEX(cudaDeviceSynchronize());
   long long expected = 10 + 5 + 1 + 3 + (1LL << 40);
-  if(*sum != expected || *vars != 5 || *binaries != 4) {
-    printf("sum = %lld (expected %lld), vars = %d (expected 5), binaries = %d (expected 4)\n", *sum, expected, *vars, *binaries);
+  if(*sum != expected || *vars != 5 || *binaries != 4 || *nested != 5 || *comparisons != 2) {
+    printf("sum = %lld (expected %lld), vars = %d (expected 5), binaries = %d (expected 4), nested = %lld (expected 5), comparisons = %d (expected 2)\n",
+      *sum, expected, *vars, *binaries, *nested, *comparisons);
     assert(false);
     return 1;
   }

@@ -111,11 +111,11 @@ TEST(SortedSignature, SortUnchanged) {
 }
 
 TEST(SortedSignature, EvalConversions) {
-  EXPECT_TRUE(evaluated(unary(sig::BOOL2INT, boolean(true))) == z(1));
-  EXPECT_TRUE(evaluated(unary(sig::BOOL2INT, boolean(false))) == z(0));
-  EXPECT_TRUE(evaluated(unary(sig::INT2BOOL, z(0))) == boolean(false));
-  EXPECT_TRUE(evaluated(unary(sig::INT2BOOL, z(-3))) == boolean(true));
-  EXPECT_TRUE(evaluated(binary(z(2), sig::ZADD, z(3))) == z(5));
+  EXPECT_TRUE(same_term(evaluated(unary(sig::BOOL2INT, boolean(true))), z(1)));
+  EXPECT_TRUE(same_term(evaluated(unary(sig::BOOL2INT, boolean(false))), z(0)));
+  EXPECT_TRUE(same_term(evaluated(unary(sig::INT2BOOL, z(0))), boolean(false)));
+  EXPECT_TRUE(same_term(evaluated(unary(sig::INT2BOOL, z(-3))), boolean(true)));
+  EXPECT_TRUE(same_term(evaluated(binary(z(2), sig::ZADD, z(3))), z(5)));
 }
 
 TEST(SortedSignature, Negation) {
@@ -142,7 +142,7 @@ namespace {
     for(const auto& e : expected) {
       bool found = false;
       for(Ref r : t.roots()) {
-        found |= T(t, r) == e;
+        found |= same_term(T(t, r), e);
       }
       EXPECT_TRUE(found);
     }

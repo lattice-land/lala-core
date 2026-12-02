@@ -47,9 +47,9 @@ TEST(AST, MakeFlattensNestedSameSig) {
   ASSERT_TRUE(f.is(T::Seq));
   EXPECT_EQ(f.op(), sig::AND);
   ASSERT_EQ(f.arity(), 3);
-  EXPECT_TRUE(f.seq(0) == f1);
-  EXPECT_TRUE(f.seq(1) == f2);
-  EXPECT_TRUE(f.seq(2) == f3);
+  EXPECT_TRUE(same_term(f.seq(0), f1));
+  EXPECT_TRUE(same_term(f.seq(1), f2));
+  EXPECT_TRUE(same_term(f.seq(2), f3));
   // Unless flattening is disabled.
   T g = binary(f1, sig::AND, binary(f2, sig::AND, f3), false);
   ASSERT_EQ(g.arity(), 2);
@@ -68,10 +68,10 @@ TEST(AST, EqualityIsStructural) {
   T x = var("x");
   T y = var("y");
   T f = binary(x, sig::ZLEQ, z(10));
-  EXPECT_TRUE(f == binary(var("x"), sig::ZLEQ, z(10)));
-  EXPECT_TRUE(f != binary(y, sig::ZLEQ, z(10)));
-  EXPECT_TRUE(f != binary(x, sig::ZLT, z(10)));
-  EXPECT_TRUE(f != binary(x, sig::ZLEQ, z(11)));
-  EXPECT_TRUE(exists("x", S::Int) == exists("x", S::Int));
-  EXPECT_TRUE(exists("x", S::Int) != exists("x", S::Bool));
+  EXPECT_TRUE(same_term(f, binary(var("x"), sig::ZLEQ, z(10))));
+  EXPECT_TRUE(!same_term(f, binary(y, sig::ZLEQ, z(10))));
+  EXPECT_TRUE(!same_term(f, binary(x, sig::ZLT, z(10))));
+  EXPECT_TRUE(!same_term(f, binary(x, sig::ZLEQ, z(11))));
+  EXPECT_TRUE(same_term(exists("x", S::Int), exists("x", S::Int)));
+  EXPECT_TRUE(!same_term(exists("x", S::Int), exists("x", S::Bool)));
 }

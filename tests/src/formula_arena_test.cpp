@@ -156,6 +156,66 @@ TEST(FormulaArena, Padding) {
   EXPECT_TRUE(same_roots(a, before));
 }
 
+/** Reading a term through the arena: the variadic `child`, the intervals of a set, and the accessors on the kind and the value of a term. */
+TEST(FormulaArena, Navigation) {
+  Arena a;
+  Ref x = Ref::var(SymID("nav_x"));
+  Ref y = Ref::var(SymID("nav_y"));
+  Ref big = a.make_int(logic_int(1) << 40);
+  Ref set = a.make_set({Ref::small_int(1), Ref::small_int(3), big, big});
+  // (x + y * 3 <= 7) /\ (x in {1..3, 2^40})
+  Ref le = a.make(sig::ZLEQ, {a.make(sig::ZADD, {x, a.make(sig::ZMUL, {y, Ref::small_int(3)})}), Ref::small_int(7)});
+  Ref f = a.make(sig::AND, {le, a.make(sig::IN, {x, set})});
+  EXPECT_EQ(a.child(f, 0), le);
+  EXPECT_EQ(a.child(f, 0, 0, 0), x);
+  EXPECT_EQ(a.child(f, 0, 0, 1, 1), Ref::small_int(3));
+  EXPECT_EQ(a.child(f, 0, 0, 1), a.child(a.child(a.child(f, 0), 0), 1));
+  EXPECT_EQ(a.child(f, 1, 1), set);
+  // The intervals of a set.
+  SetIntervals itvs = a.set_intervals(set);
+  ASSERT_EQ(itvs.size(), 2);
+  EXPECT_FALSE(itvs.empty());
+  EXPECT_EQ(battery::get<0>(itvs[0]), Ref::small_int(1));
+  EXPECT_EQ(battery::get<1>(itvs[0]), Ref::small_int(3));
+  EXPECT_EQ(a.int_value(battery::get<0>(itvs[1])), logic_int(1) << 40);
+  EXPECT_TRUE(a.set_intervals(a.make_set(battery::span<const Ref>())).empty());
+  // Applications.
+  EXPECT_TRUE(a.is_builtin(le));
+  EXPECT_TRUE(a.is_binary(le));
+  EXPECT_FALSE(a.is_unary(le));
+  EXPECT_TRUE(a.is_unary(a.make(sig::NOT, {x})));
+  Ref search = a.make(SymID("search"), {x, y});
+  EXPECT_FALSE(a.is_builtin(search));
+  EXPECT_FALSE(a.is_binary(search));
+  EXPECT_FALSE(a.is_builtin(x));
+  // Constants and truth values.
+  for(Ref c : {Ref::boolean(true), Ref::small_int(0), big, set, a.make_real(1.0, 1.0)}) {
+    EXPECT_TRUE(a.is_constant(c));
+  }
+  EXPECT_FALSE(a.is_constant(x));
+  EXPECT_FALSE(a.is_constant(le));
+  EXPECT_TRUE(a.is_true(Ref::boolean(true)));
+  EXPECT_TRUE(a.is_true(Ref::small_int(-2)));
+  EXPECT_TRUE(a.is_true(big));
+  EXPECT_TRUE(a.is_false(Ref::boolean(false)));
+  EXPECT_TRUE(a.is_false(Ref::small_int(0)));
+  EXPECT_FALSE(a.is_true(x) || a.is_false(x));
+  EXPECT_EQ(a.to_z(Ref::boolean(true)), 1);
+  EXPECT_EQ(a.to_z(Ref::boolean(false)), 0);
+  EXPECT_EQ(a.to_z(big), logic_int(1) << 40);
+  // Existentials and sorts.
+  Ref e = a.make_exists(SymID("nav_s"), S(S::Set, S(S::Int)));
+  Arena::Existential ex = a.exists(e);
+  EXPECT_EQ(battery::get<0>(ex), SymID("nav_s"));
+  EXPECT_EQ(battery::get<1>(ex), S(S::Set, S(S::Int)));
+  EXPECT_EQ(*a.sort(e), S(S::Set, S(S::Int)));
+  EXPECT_EQ(*a.sort(set), S(S::Set, S(S::Int)));
+  EXPECT_EQ(*a.sort(le), S(S::Bool));
+  EXPECT_EQ(*a.sort(a.child(f, 0, 0)), S(S::Int));
+  EXPECT_FALSE(a.sort(x).has_value());
+  EXPECT_FALSE(a.sort(search).has_value());
+}
+
 TEST(FormulaArena, Reals) {
   Arena a;
   Ref r = a.make_real(0.1, 0.30000000000000004);
@@ -513,10 +573,10 @@ TEST(FormulaArena, StructuralEquality) {
   b.make(sig::ZADD, {Ref::var(SymID("eq_garbage")), Ref::small_int(1)}); // Different offsets in `b`.
   Ref rb = copy_into(f, b);
   EXPECT_TRUE(a.equal(ra, b, rb));
-  EXPECT_TRUE(T(a, ra) == T(b, rb));
+  EXPECT_TRUE(same_term(T(a, ra), T(b, rb)));
   Ref other = copy_into(binary(var("ak_x"), sig::ZLEQ, z(3)), b);
   EXPECT_FALSE(a.equal(ra, b, other));
-  EXPECT_TRUE(T(a, ra) != T(b, other));
+  EXPECT_TRUE(!same_term(T(a, ra), T(b, other)));
 }
 
 /** The printing of formulas (it was the one of `TFormula`). */

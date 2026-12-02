@@ -8,6 +8,7 @@
 #include <optional>
 #include <initializer_list>
 #include <string>
+#include <type_traits>
 #include "battery/vector.hpp"
 #include "battery/span.hpp"
 #include "battery/tuple.hpp"
@@ -119,6 +120,16 @@ struct BlockHeader {
   SymID sym;
 };
 
+/** The intervals of a set `{l1..u1, ..., ln..un}`, read from the bounds stored in its block: `intervals[i]` is the pair `(li, ui)`. */
+class SetIntervals {
+  battery::span<const Ref> bounds;
+public:
+  CUDA explicit SetIntervals(battery::span<const Ref> bounds): bounds(bounds) {}
+  CUDA size_t size() const { return bounds.size() / 2; }
+  CUDA bool empty() const { return bounds.empty(); }
+  CUDA battery::tuple<Ref, Ref> operator[](size_t i) const { return battery::make_tuple(bounds[2 * i], bounds[2 * i + 1]); }
+};
+
 /** The blocks of a formula, in a single buffer, and the roots of the formula: the formula is the conjunction of its roots (`true` if there is none).
  * Every 32-bit word of the buffer is a `Ref`; the header and the payload of a block are stored as raw bits (`Ref::from_bits`).
  * Hence the children of an application are a real array of `Ref`, and `children()` is a span over the buffer, on the host and on the device.
@@ -131,6 +142,8 @@ public:
   using allocator_type = Allocator;
   using this_type = FormulaArena<Allocator>;
   using sort_type = Sort<Allocator>;
+  /** An existential `var x:sort`: the variable and its sort. */
+  using Existential = battery::tuple<SymID, sort_type>;
 
   /** The maximal arity of an application, and maximal number of intervals of a set. */
   static constexpr uint32_t MAX_N = (1u << 29) - 1;
@@ -241,7 +254,7 @@ public:
   /** `op(children...)`. If `flatten` and `op` is a built-in associative symbol, the children `op(...)` are merged into the new application. */
   Ref make(SymID op, battery::span<const Ref> children, bool flatten = true) {
     assert(op.is_valid());
-    bool merge = flatten && is_builtin(op) && is_associative(op);
+    bool merge = flatten && ::lala::is_builtin(op) && is_associative(op);
     size_t n = children.size();
     if(merge) {
       n = 0;
@@ -414,11 +427,81 @@ public:
     return battery::span<const Ref>(words.data() + r.offset() + 2, k);
   }
 
+  /** The `i`-th child of the application `r` (or the `i`-th bound of the set `r`). */
   CUDA Ref child(Ref r, size_t i) const { return children(r)[i]; }
+
+  /** A descendant of `r`: `child(r, i, j, ...)` is `child(child(r, i), j, ...)`, e.g., `child(r, 1, 0)` is the first child of the second child of `r`. */
+  template <class... Is>
+    requires (std::is_integral_v<Is> && ...)
+  CUDA Ref child(Ref r, size_t i, size_t j, Is... is) const {
+    return child(child(r, i), j, is...);
+  }
+
+  /** SET: its intervals. */
+  CUDA SetIntervals set_intervals(Ref r) const { assert(is_set(r)); return SetIntervals(children(r)); }
+
+  /** APP: `true` if the operator is a built-in symbol (`sig::`), whose meaning is known. */
+  CUDA bool is_builtin(Ref r) const { return is_app(r) && ::lala::is_builtin(op(r)); }
+  /** An application of a built-in symbol to one argument: its callers dispatch on the meaning of the symbol. */
+  CUDA bool is_unary(Ref r) const { return is_builtin(r) && arity(r) == 1; }
+  /** An application of a built-in symbol to two arguments: its callers dispatch on the meaning of the symbol. */
+  CUDA bool is_binary(Ref r) const { return is_builtin(r) && arity(r) == 2; }
+
+  /** A Boolean, an integer, a real number or a set. */
+  CUDA bool is_constant(Ref r) const { return r.is_bool() || is_int(r) || is_real(r) || is_set(r); }
+  /** `true`, or an integer different from 0. */
+  CUDA bool is_true(Ref r) const { return (r.is_bool() && r.boolean()) || (is_int(r) && int_value(r) != 0); }
+  /** `false`, or the integer 0. */
+  CUDA bool is_false(Ref r) const { return (r.is_bool() && !r.boolean()) || (is_int(r) && int_value(r) == 0); }
+  /** \pre A Boolean (`false` is 0, `true` is 1) or an integer. */
+  CUDA logic_int to_z(Ref r) const {
+    assert(r.is_bool() || is_int(r));
+    return r.is_bool() ? (r.boolean() ? 1 : 0) : int_value(r);
+  }
 
   CUDA SymID exists_var(Ref r) const { assert(is_exists(r)); return header(r).sym; }
   CUDA uint32_t exists_sort_code(Ref r) const { assert(is_exists(r)); return arity(r); }
   sort_type exists_sort(Ref r) const { return decode_sort(exists_sort_code(r), get_allocator()); }
+  Existential exists(Ref r) const { return battery::make_tuple(exists_var(r), exists_sort(r)); }
+
+  /** The sort of the term `r` when it can be determined without an environment: never for a variable or an extended symbol. */
+  std::optional<sort_type> sort(Ref r) const {
+    switch(r.kind()) {
+      case TermKind::BOOL: return sort_type(sort_type::Bool);
+      case TermKind::INT:
+      case TermKind::BIG_INT: return sort_type(sort_type::Int);
+      case TermKind::REAL: return sort_type(sort_type::Real);
+      case TermKind::VAR: return {};
+      case TermKind::EXISTS: return exists_sort(r);
+      case TermKind::SET: {
+        for(Ref bound : children(r)) {
+          auto subsort = sort(bound);
+          if(subsort.has_value()) {
+            return sort_type(sort_type::Set, std::move(*subsort), get_allocator());
+          }
+        }
+        return {};
+      }
+      case TermKind::APP: {
+        SymID f = op(r);
+        if(!::lala::is_builtin(f)) {
+          return {};
+        }
+        auto res = result_sort_of<Allocator>(f);
+        if(res.has_value()) {
+          return res;
+        }
+        for(size_t i = (f == sig::ITE ? 1 : 0); i < arity(r); ++i) {
+          auto subsort = sort(child(r, i));
+          if(subsort.has_value()) {
+            return subsort;
+          }
+        }
+        return {};
+      }
+    }
+    return {};
+  }
 
   CUDA logic_int int_value(Ref r) const {
     assert(is_int(r));
@@ -629,7 +712,7 @@ public:
 
 private:
   void print_op(SymID op) const {
-    if(is_builtin(op)) {
+    if(::lala::is_builtin(op)) {
       printf("%s", string_of_sig(op));
     }
     else {
@@ -644,7 +727,7 @@ private:
       print_op(op);
       return;
     }
-    bool builtin = is_builtin(op);
+    bool builtin = ::lala::is_builtin(op);
     if(builtin && cs.size() == 1) {
       printf("%s(", string_of_sig(op));
       print(cs[0]);
@@ -777,46 +860,7 @@ public:
   CUDA Intervals s() const { return Intervals(arena_, arena_.children(ref_)); }
 
   /** The sort of the term when it can be determined without an environment. */
-  std::optional<Sort<Allocator>> sort() const {
-    using sort_t = Sort<Allocator>;
-    switch(index()) {
-      case B: return sort_t(sort_t::Bool);
-      case Z: return sort_t(sort_t::Int);
-      case R: return sort_t(sort_t::Real);
-      case S: {
-        auto set = s();
-        for(size_t i = 0; i < set.size(); ++i) {
-          auto subsort = battery::get<0>(set[i]).sort();
-          if(!subsort.has_value()) {
-            subsort = battery::get<1>(set[i]).sort();
-          }
-          if(subsort.has_value()) {
-            return sort_t(sort_t::Set, std::move(*subsort), arena_.get_allocator());
-          }
-        }
-        break;
-      }
-      case E: return exists_sort();
-      case Seq: {
-        // The sort of an extended symbol is unknown.
-        if(!is_builtin()) {
-          break;
-        }
-        auto res = result_sort_of<Allocator>(op());
-        if(res.has_value()) {
-          return res;
-        }
-        for(size_t i = (op() == sig::ITE ? 1 : 0); i < arity(); ++i) {
-          auto subsort = seq(i).sort();
-          if(subsort.has_value()) {
-            return subsort;
-          }
-        }
-        break;
-      }
-    }
-    return {};
-  }
+  std::optional<Sort<Allocator>> sort() const { return arena_.sort(ref_); }
 
   CUDA bool is_logical() const { return is(Seq) && ::lala::is_logical(op()); }
   CUDA bool is_predicate() const { return is(Seq) && ::lala::is_predicate(op()); }
@@ -824,17 +868,6 @@ public:
 
   void print() const { arena_.print(ref_, true); }
 };
-
-/** Structural equality of two terms (of the same or different arenas). */
-template <class Alloc1, class Alloc2>
-bool operator==(const Term<Alloc1>& a, const Term<Alloc2>& b) {
-  return a.arena().equal(a.ref(), b.arena(), b.ref());
-}
-
-template <class Alloc1, class Alloc2>
-bool operator!=(const Term<Alloc1>& a, const Term<Alloc2>& b) {
-  return !(a == b);
-}
 
 /** Copy the term `t` (of another arena) into `arena`. */
 template <class Alloc, class Alloc2>

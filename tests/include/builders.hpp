@@ -66,6 +66,10 @@ inline T app(const char* name, std::initializer_list<T> cs) {
 inline T unary(SymID sig, const T& x) { return app(sig, {x}); }
 inline T binary(const T& l, SymID sig, const T& r, bool flatten = true) { return app(sig, {l, r}, flatten); }
 
+/** Structural equality of two terms, possibly of different arenas (`==` on references is identity). */
+template <class A1, class A2>
+bool same_term(const Term<A1>& a, const Term<A2>& b) { return a.arena().equal(a.ref(), b.arena(), b.ref()); }
+
 /** The conjunction of the terms of `cs`. */
 inline T conj(const std::vector<T>& cs) {
   std::vector<Ref> refs;

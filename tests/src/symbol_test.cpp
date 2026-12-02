@@ -58,8 +58,8 @@ TEST(SymID, FormulasAndEnvironments) {
   // Formulas built separately share the symbols of their variables.
   T f1 = binary(var(SymID("symbol_test_v")), sig::ZLEQ, z(1));
   T f2 = binary(var(SymID(std::string("symbol_test_v"))), sig::ZLEQ, z(1));
-  EXPECT_TRUE(f1 == f2);
-  EXPECT_TRUE(f1 != binary(var("symbol_test_w"), sig::ZLEQ, z(1)));
+  EXPECT_TRUE(same_term(f1, f2));
+  EXPECT_TRUE(!same_term(f1, binary(var("symbol_test_w"), sig::ZLEQ, z(1))));
 
   VarEnv<standard_allocator> env;
   AVar v = env.extends_vars(0, SymID("symbol_test_v"), S(S::Int));

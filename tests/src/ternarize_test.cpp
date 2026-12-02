@@ -246,8 +246,8 @@ TEST(Ternarize, Shapes) {
   bool has_def = false, has_bound = false;
   for(size_t i = 0; i < a.roots().size(); ++i) {
     T c(a, a.roots()[i]);
-    has_def |= c == T(a, a.make(sig::ZEQ, {Ref::var(*t), a.make(sig::ZADD, {x, y})}));
-    has_bound |= c == T(a, a.make(sig::ZLEQ, {Ref::var(*t), a.make_int(5)}));
+    has_def |= same_term(c, T(a, a.make(sig::ZEQ, {Ref::var(*t), a.make(sig::ZADD, {x, y})})));
+    has_bound |= same_term(c, T(a, a.make(sig::ZLEQ, {Ref::var(*t), a.make_int(5)})));
   }
   EXPECT_TRUE(has_def);
   EXPECT_TRUE(has_bound);
