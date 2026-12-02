@@ -15,7 +15,7 @@
 
 namespace lala {
 
-/** The identifiers `0..NUM_BUILTIN_SYMBOLS-1` are reserved for the built-in function and predicate symbols (`Sig` in `ast.hpp`, whose `Sig` value is the identifier).
+/** The identifiers `0..NUM_BUILTIN_SYMBOLS-1` are reserved for the built-in function and predicate symbols (the constants of `sig` in `ast.hpp`).
  * They are anonymous: no variable or extended symbol can have the same identifier. */
 inline constexpr int NUM_BUILTIN_SYMBOLS = 88;
 
@@ -145,6 +145,10 @@ public:
   CUDA constexpr int id() const { return id_; }
   CUDA constexpr bool is_valid() const { return id_ >= 0; }
 
+  /** An opaque view of the identifier: it makes `switch(op) { case sig::ZADD: ... }` possible, without converting a symbol to an integer anywhere else. */
+  enum class Id : int {};
+  CUDA constexpr operator Id() const { return static_cast<Id>(id_); }
+
   /** \return `true` if the symbol has a name, `false` if it is anonymous (see `fresh`). */
   bool is_named() const {
     return is_valid() && SymbolTable::instance().is_named(id_);
@@ -184,6 +188,9 @@ public:
 CUDA constexpr inline bool operator==(const SymID& a, const SymID& b) { return a.id() == b.id(); }
 CUDA constexpr inline bool operator!=(const SymID& a, const SymID& b) { return a.id() != b.id(); }
 CUDA constexpr inline bool operator<(const SymID& a, const SymID& b) { return a.id() < b.id(); }
+CUDA constexpr inline bool operator<=(const SymID& a, const SymID& b) { return a.id() <= b.id(); }
+CUDA constexpr inline bool operator>(const SymID& a, const SymID& b) { return a.id() > b.id(); }
+CUDA constexpr inline bool operator>=(const SymID& a, const SymID& b) { return a.id() >= b.id(); }
 
 } // namespace lala
 

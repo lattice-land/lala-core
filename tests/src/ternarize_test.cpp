@@ -58,14 +58,14 @@ namespace {
       changed = false;
       for(size_t i = 0; i < roots.size(); ++i) {
         Ref r = roots[i];
-        if(!a.is_app_of(r, ZEQ) || a.arity(r) != 2) { continue; }
+        if(!a.is_app_of(r, sig::ZEQ) || a.arity(r) != 2) { continue; }
         Ref lhs = a.child(r, 0);
         Ref rhs = a.child(r, 1);
         if(lhs.is_var() && !env.contains(lhs.var())) {
           auto v = ground_eval(T(a, rhs), env);
           if(v.has_value()) { env[lhs.var()] = *v; changed = true; }
         }
-        else if(lhs.is_var() && a.is_app_of(rhs, ZADD) && a.arity(rhs) == 2 && a.child(rhs, 0).is_var() && !env.contains(a.child(rhs, 0).var())) {
+        else if(lhs.is_var() && a.is_app_of(rhs, sig::ZADD) && a.arity(rhs) == 2 && a.child(rhs, 0).is_var() && !env.contains(a.child(rhs, 0).var())) {
           auto z = ground_eval(T(a, a.child(rhs, 1)), env);
           if(z.has_value()) { env[a.child(rhs, 0).var()] = env[lhs.var()] - *z; changed = true; }
         }
@@ -101,7 +101,7 @@ namespace {
 TEST(Ternarize, TemporariesAreAnonymous) {
   // x = y + z * w + 5
   T f = conj({exists("tz_x", S::Int), exists("tz_y", S::Int), exists("tz_z", S::Int), exists("tz_w", S::Int),
-    binary(var("tz_x"), ZEQ, app(ZADD, {var("tz_y"), binary(var("tz_z"), ZMUL, var("tz_w")), z(5)}))});
+    binary(var("tz_x"), sig::ZEQ, app(sig::ZADD, {var("tz_y"), binary(var("tz_z"), sig::ZMUL, var("tz_w")), z(5)}))});
   size_t first_new_id = SymbolTable::instance().size();
   Arena a;
   ternarize_into(a, f);
@@ -137,7 +137,7 @@ TEST(Ternarize, NoClashWithExistingTemporaries) {
   SymID t0 = SymID::fresh();
   // t0 = x * y * (x + y)
   T f = conj({exists(t0, S(S::Int)), exists("nc_x", S::Int), exists("nc_y", S::Int),
-    binary(var(t0), ZEQ, app(ZMUL, {var("nc_x"), var("nc_y"), binary(var("nc_x"), ZADD, var("nc_y"))}))});
+    binary(var(t0), sig::ZEQ, app(sig::ZMUL, {var("nc_x"), var("nc_y"), binary(var("nc_x"), sig::ZADD, var("nc_y"))}))});
   Arena a;
   ternarize_into(a, f);
   auto vars = declared(a);
@@ -156,7 +156,7 @@ TEST(Ternarize, NoClashWithExistingTemporaries) {
 }
 
 /** The ternary form holds exactly when the formula holds.
- * Known limitations of the ternarization, not covered here: `ITE` (treated as a binary operator) and a membership `e in S` where `e` is not a variable in a reified context (kept as `t = (e in S)`). */
+ * Known limitations of the ternarization, not covered here: `sig::ITE` (treated as a binary operator) and a membership `e in S` where `e` is not a variable in a reified context (kept as `t = (e in S)`). */
 TEST(Ternarize, SameMeaning) {
   auto assignments = small_assignments();
   RandomFormulas gen(5, false);
@@ -193,9 +193,9 @@ TEST(Ternarize, Form) {
     for(Ref r : a.roots()) {
       T c(a, r);
       bool allowed = is_extended_ternary_form(c) || (c.is(T::Seq) && !c.is_builtin()) || c.is(T::B)
-        || (c.is(T::Seq) && (c.sig() == MINIMIZE || c.sig() == MAXIMIZE || c.sig() == IN))
+        || (c.is(T::Seq) && (c.op() == sig::MINIMIZE || c.op() == sig::MAXIMIZE || c.op() == sig::IN))
         || num_vars(c) == 0
-        || (c.is_binary() && c.sig() == ZEQ && c.seq(0).is_variable() && c.seq(1).is_binary() && c.seq(1).sig() == IN);
+        || (c.is_binary() && c.op() == sig::ZEQ && c.seq(0).is_variable() && c.seq(1).is_binary() && c.seq(1).op() == sig::IN);
       if(!allowed) {
         ::testing::internal::CaptureStdout();
         c.print();
@@ -213,8 +213,8 @@ TEST(Ternarize, KeepsTheTernaryConstraints) {
   Ref ex = a.make_exists(SymID("x"), S(S::Int));
   Ref ey = a.make_exists(SymID("y"), S(S::Int));
   Ref ez = a.make_exists(SymID("z"), S(S::Int));
-  Ref c1 = a.make(ZLEQ, {x, a.make_int(5)});
-  Ref c2 = a.make(ZEQ, {x, a.make(ZMUL, {y, z})});
+  Ref c1 = a.make(sig::ZLEQ, {x, a.make_int(5)});
+  Ref c2 = a.make(sig::ZEQ, {x, a.make(sig::ZMUL, {y, z})});
   for(Ref r : {ex, ey, ez, c1, c2}) { a.push_root(r); }
   size_t bytes = a.bytes();
   ternarize(a);
@@ -232,7 +232,7 @@ TEST(Ternarize, Shapes) {
   Ref y = Ref::var(SymID("y"));
   a.push_root(a.make_exists(SymID("x"), S(S::Int)));
   a.push_root(a.make_exists(SymID("y"), S(S::Int)));
-  a.push_root(a.make(ZLEQ, {a.make(ZADD, {x, y}), a.make_int(5)}));
+  a.push_root(a.make(sig::ZLEQ, {a.make(sig::ZADD, {x, y}), a.make_int(5)}));
   ternarize(a);
   int temporaries = 0;
   std::optional<SymID> t;
@@ -246,8 +246,8 @@ TEST(Ternarize, Shapes) {
   bool has_def = false, has_bound = false;
   for(size_t i = 0; i < a.roots().size(); ++i) {
     T c(a, a.roots()[i]);
-    has_def |= c == T(a, a.make(ZEQ, {Ref::var(*t), a.make(ZADD, {x, y})}));
-    has_bound |= c == T(a, a.make(ZLEQ, {Ref::var(*t), a.make_int(5)}));
+    has_def |= c == T(a, a.make(sig::ZEQ, {Ref::var(*t), a.make(sig::ZADD, {x, y})}));
+    has_bound |= c == T(a, a.make(sig::ZLEQ, {Ref::var(*t), a.make_int(5)}));
   }
   EXPECT_TRUE(has_def);
   EXPECT_TRUE(has_bound);
@@ -256,12 +256,12 @@ TEST(Ternarize, Shapes) {
 /** Regression: an equality between a variable (or a constant) and a binary term is reified below the toplevel, instead of being posted as a constraint. */
 TEST(Ternarize, NestedEqualityIsReified) {
   auto assignments = small_assignments();
-  for(Sig sig : {ZEQ, EQUIV}) {
+  for(SymID sig : {sig::ZEQ, sig::EQUIV}) {
     // (x + y = 3) \/ b, and (a <=> (x <= y)) \/ b
-    T eq = sig == ZEQ
-      ? binary(binary(var("x"), ZADD, var("y")), ZEQ, z(3))
-      : binary(var("a"), EQUIV, binary(var("x"), ZLEQ, var("y")));
-    T body = binary(eq, OR, var("b"));
+    T eq = sig == sig::ZEQ
+      ? binary(binary(var("x"), sig::ZADD, var("y")), sig::ZEQ, z(3))
+      : binary(var("a"), sig::EQUIV, binary(var("x"), sig::ZLEQ, var("y")));
+    T body = binary(eq, sig::OR, var("b"));
     Arena a;
     ternarize_into(a, with_decls(body));
     for(const auto& sigma : assignments) {
@@ -276,8 +276,8 @@ TEST(Ternarize, NestedEqualityIsReified) {
 /** Regression: a false constraint at toplevel is kept (it was dropped, which made an unsatisfiable formula satisfiable). */
 TEST(Ternarize, FalseAtToplevelIsKept) {
   auto assignments = small_assignments();
-  for(T body : {boolean(false), z(0), binary(var("x"), ZLEQ, z(1))}) {
-    T f = binary(body, AND, binary(var("y"), ZGEQ, z(0)));
+  for(T body : {boolean(false), z(0), binary(var("x"), sig::ZLEQ, z(1))}) {
+    T f = binary(body, sig::AND, binary(var("y"), sig::ZGEQ, z(0)));
     Arena a;
     ternarize_into(a, with_decls(f));
     bool has_false = false;
@@ -297,9 +297,9 @@ TEST(Ternarize, FalseAtToplevelIsKept) {
 /** Regression: the value of a nested modulo is its remainder (it was the dividend). */
 TEST(Ternarize, NestedModuloIsTheRemainder) {
   auto assignments = small_assignments();
-  for(Sig mod : {ZTMOD, ZFMOD, ZCMOD, ZEMOD}) {
+  for(SymID mod : {sig::ZTMOD, sig::ZFMOD, sig::ZCMOD, sig::ZEMOD}) {
     // (x mod z) != 0 \/ b
-    T body = binary(binary(binary(var("x"), mod, var("z")), ZNEQ, z(0)), OR, var("b"));
+    T body = binary(binary(binary(var("x"), mod, var("z")), sig::ZNEQ, z(0)), sig::OR, var("b"));
     Arena a;
     ternarize_into(a, with_decls(body));
     for(const auto& sigma : assignments) {

@@ -78,27 +78,27 @@ namespace {
 }
 
 TEST(SortedSignature, SortFromSymbol) {
-  expect_sort(binary(var("x"), ZADD, var("y")), S::Int);
-  expect_sort(binary(var("a"), RADD, var("r")), S::Real);
-  expect_sort(unary(INT2REAL, var("x")), S::Real);
-  expect_sort(unary(FLOOR, var("a")), S::Int);
-  expect_sort(unary(BOOL2INT, var("b")), S::Int);
-  expect_sort(unary(INT2BOOL, var("x")), S::Bool);
-  expect_sort(binary(var("x"), ZLEQ, var("y")), S::Bool);
-  expect_sort(binary(var("a"), RLT, var("r")), S::Bool);
-  expect_sort(binary(var("s"), EQ, var("t")), S::Bool);
-  expect_sort(unary(CARD, var("s")), S::Int);
-  expect_sort(binary(var("x"), ZEMOD, var("y")), S::Int);
-  expect_sort(unary(RSIN, var("a")), S::Real);
-  expect_sort(binary(var("x"), AND, var("y")), S::Bool);
+  expect_sort(binary(var("x"), sig::ZADD, var("y")), S::Int);
+  expect_sort(binary(var("a"), sig::RADD, var("r")), S::Real);
+  expect_sort(unary(sig::INT2REAL, var("x")), S::Real);
+  expect_sort(unary(sig::FLOOR, var("a")), S::Int);
+  expect_sort(unary(sig::BOOL2INT, var("b")), S::Int);
+  expect_sort(unary(sig::INT2BOOL, var("x")), S::Bool);
+  expect_sort(binary(var("x"), sig::ZLEQ, var("y")), S::Bool);
+  expect_sort(binary(var("a"), sig::RLT, var("r")), S::Bool);
+  expect_sort(binary(var("s"), sig::EQ, var("t")), S::Bool);
+  expect_sort(unary(sig::CARD, var("s")), S::Int);
+  expect_sort(binary(var("x"), sig::ZEMOD, var("y")), S::Int);
+  expect_sort(unary(sig::RSIN, var("a")), S::Real);
+  expect_sort(binary(var("x"), sig::AND, var("y")), S::Bool);
 }
 
 TEST(SortedSignature, SortFromArguments) {
-  auto u = binary(set_z(1, 1), UNION, set_z(2, 2)).sort();
+  auto u = binary(set_z(1, 1), sig::UNION, set_z(2, 2)).sort();
   ASSERT_TRUE(u.has_value());
   EXPECT_TRUE(*u == S(S::Set, S(S::Int)));
-  EXPECT_FALSE(binary(var("s"), UNION, var("t")).sort().has_value());
-  expect_sort(app(ITE, {var("c"), z(1), var("x")}), S::Int);
+  EXPECT_FALSE(binary(var("s"), sig::UNION, var("t")).sort().has_value());
+  expect_sort(app(sig::ITE, {var("c"), z(1), var("x")}), S::Int);
 }
 
 TEST(SortedSignature, SortUnchanged) {
@@ -111,23 +111,23 @@ TEST(SortedSignature, SortUnchanged) {
 }
 
 TEST(SortedSignature, EvalConversions) {
-  EXPECT_TRUE(evaluated(unary(BOOL2INT, boolean(true))) == z(1));
-  EXPECT_TRUE(evaluated(unary(BOOL2INT, boolean(false))) == z(0));
-  EXPECT_TRUE(evaluated(unary(INT2BOOL, z(0))) == boolean(false));
-  EXPECT_TRUE(evaluated(unary(INT2BOOL, z(-3))) == boolean(true));
-  EXPECT_TRUE(evaluated(binary(z(2), ZADD, z(3))) == z(5));
+  EXPECT_TRUE(evaluated(unary(sig::BOOL2INT, boolean(true))) == z(1));
+  EXPECT_TRUE(evaluated(unary(sig::BOOL2INT, boolean(false))) == z(0));
+  EXPECT_TRUE(evaluated(unary(sig::INT2BOOL, z(0))) == boolean(false));
+  EXPECT_TRUE(evaluated(unary(sig::INT2BOOL, z(-3))) == boolean(true));
+  EXPECT_TRUE(evaluated(binary(z(2), sig::ZADD, z(3))) == z(5));
 }
 
 TEST(SortedSignature, Negation) {
-  auto f = negated(binary(var("x"), ZLEQ, var("y")));
+  auto f = negated(binary(var("x"), sig::ZLEQ, var("y")));
   ASSERT_TRUE(f.has_value());
-  EXPECT_EQ(f->sig(), ZGT);
-  auto g = negated(binary(var("a"), REQ, var("r")));
+  EXPECT_EQ(f->op(), sig::ZGT);
+  auto g = negated(binary(var("a"), sig::REQ, var("r")));
   ASSERT_TRUE(g.has_value());
-  EXPECT_EQ(g->sig(), RNEQ);
-  auto h = negated(binary(var("s"), LT, var("t")));
+  EXPECT_EQ(g->op(), sig::RNEQ);
+  auto h = negated(binary(var("s"), sig::LT, var("t")));
   ASSERT_TRUE(h.has_value());
-  EXPECT_EQ(h->sig(), GEQ);
+  EXPECT_EQ(h->op(), sig::GEQ);
 }
 
 namespace {
@@ -148,19 +148,19 @@ namespace {
     }
   }
 
-  T var_eq(const char* name, int v) { return binary(var(name), ZEQ, z(v)); }
+  T var_eq(const char* name, int v) { return binary(var(name), sig::ZEQ, z(v)); }
 }
 
 TEST(SortedSignature, TernarizeBooleanToplevel) {
   // `bool2int(b)` at toplevel is not well-formed, but the ternary form is a lower-level language where Booleans are integers.
-  expect_unary_ternary_form(unary(BOOL2INT, var("b")), {var_eq("b", 1)});
+  expect_unary_ternary_form(unary(sig::BOOL2INT, var("b")), {var_eq("b", 1)});
   expect_unary_ternary_form(var("b"), {var_eq("b", 1)});
-  expect_unary_ternary_form(unary(NOT, var("b")), {var_eq("b", 0)});
+  expect_unary_ternary_form(unary(sig::NOT, var("b")), {var_eq("b", 0)});
   // `bool_lt(a, b)` in FlatZinc is `not a /\ b`.
-  expect_unary_ternary_form(binary(unary(NOT, var("a")), AND, var("b")), {var_eq("a", 0), var_eq("b", 1)});
+  expect_unary_ternary_form(binary(unary(sig::NOT, var("a")), sig::AND, var("b")), {var_eq("a", 0), var_eq("b", 1)});
   // An integer variable at toplevel holds when it is different from 0 (reified, as `x != 0` is not an interval).
   Arena t;
-  set_roots(t, binary(exists("x", S::Int), AND, var("x")));
+  set_roots(t, binary(exists("x", S::Int), sig::AND, var("x")));
   ternarize(t);
   bool reified = false;
   for(Ref r : t.roots()) {
@@ -170,111 +170,111 @@ TEST(SortedSignature, TernarizeBooleanToplevel) {
 }
 
 TEST(SortedSignature, EqualityOfSort) {
-  EXPECT_EQ(eq_of_sort(S(S::Bool)), EQUIV);
-  EXPECT_EQ(eq_of_sort(S(S::Int)), ZEQ);
-  EXPECT_EQ(eq_of_sort(S(S::Real)), REQ);
-  EXPECT_EQ(eq_of_sort(S(S::Set, S(S::Int))), EQ);
-  EXPECT_EQ(eq_of_result(ZADD), ZEQ);
-  EXPECT_EQ(eq_of_result(RADD), REQ);
-  EXPECT_EQ(eq_of_result(ZLEQ), EQUIV);
-  EXPECT_EQ(eq_of_result(UNION), EQ); // the result sort depends on the arguments.
-  EXPECT_EQ(eq_of_value(z(1)), ZEQ);
-  EXPECT_EQ(eq_of_value(real(1.5)), REQ);
-  EXPECT_EQ(eq_of_value(boolean(true)), EQUIV);
-  EXPECT_EQ(eq_of_value(set_z(1, 2)), EQ);
-  EXPECT_EQ(eq_of_decl(exists("b", S::Bool)), EQUIV);
-  EXPECT_EQ(eq_of_decl(binary(exists("x", S::Int), AND, var("x"))), ZEQ);
-  EXPECT_EQ(eq_of_decl(var("x")), EQ);
+  EXPECT_EQ(eq_of_sort(S(S::Bool)), sig::EQUIV);
+  EXPECT_EQ(eq_of_sort(S(S::Int)), sig::ZEQ);
+  EXPECT_EQ(eq_of_sort(S(S::Real)), sig::REQ);
+  EXPECT_EQ(eq_of_sort(S(S::Set, S(S::Int))), sig::EQ);
+  EXPECT_EQ(eq_of_result(sig::ZADD), sig::ZEQ);
+  EXPECT_EQ(eq_of_result(sig::RADD), sig::REQ);
+  EXPECT_EQ(eq_of_result(sig::ZLEQ), sig::EQUIV);
+  EXPECT_EQ(eq_of_result(sig::UNION), sig::EQ); // the result sort depends on the arguments.
+  EXPECT_EQ(eq_of_value(z(1)), sig::ZEQ);
+  EXPECT_EQ(eq_of_value(real(1.5)), sig::REQ);
+  EXPECT_EQ(eq_of_value(boolean(true)), sig::EQUIV);
+  EXPECT_EQ(eq_of_value(set_z(1, 2)), sig::EQ);
+  EXPECT_EQ(eq_of_decl(exists("b", S::Bool)), sig::EQUIV);
+  EXPECT_EQ(eq_of_decl(binary(exists("x", S::Int), sig::AND, var("x"))), sig::ZEQ);
+  EXPECT_EQ(eq_of_decl(var("x")), sig::EQ);
 }
 
 TEST(SortedSignature, InstantiateOp) {
   // Constants.
-  EXPECT_EQ(instantiate_op(GEQ, z(1)), ZGEQ);
-  EXPECT_EQ(instantiate_op(LT, real(1.5)), RLT);
-  EXPECT_EQ(instantiate_op(EQ, boolean(true)), ZEQ);
+  EXPECT_EQ(instantiate_op(sig::GEQ, z(1)), sig::ZGEQ);
+  EXPECT_EQ(instantiate_op(sig::LT, real(1.5)), sig::RLT);
+  EXPECT_EQ(instantiate_op(sig::EQ, boolean(true)), sig::ZEQ);
   // Sets keep the polymorphic comparison (lexicographic order).
-  EXPECT_EQ(instantiate_op(LEQ, set_z(1, 2)), LEQ);
-  EXPECT_EQ(instantiate_op(EQ, set_z(1, 2)), EQ);
-  EXPECT_EQ(instantiate_op(GEQ, binary(set_z(1, 1), UNION, set_z(2, 2))), GEQ);
+  EXPECT_EQ(instantiate_op(sig::LEQ, set_z(1, 2)), sig::LEQ);
+  EXPECT_EQ(instantiate_op(sig::EQ, set_z(1, 2)), sig::EQ);
+  EXPECT_EQ(instantiate_op(sig::GEQ, binary(set_z(1, 1), sig::UNION, set_z(2, 2))), sig::GEQ);
   // The sort of an application comes from its head symbol.
-  EXPECT_EQ(instantiate_op(NEQ, binary(var("x"), ZADD, var("y"))), ZNEQ);
-  EXPECT_EQ(instantiate_op(GT, binary(var("a"), RADD, var("r"))), RGT);
-  EXPECT_EQ(instantiate_op(LEQ, unary(INT2REAL, var("x"))), RLEQ);
+  EXPECT_EQ(instantiate_op(sig::NEQ, binary(var("x"), sig::ZADD, var("y"))), sig::ZNEQ);
+  EXPECT_EQ(instantiate_op(sig::GT, binary(var("a"), sig::RADD, var("r"))), sig::RGT);
+  EXPECT_EQ(instantiate_op(sig::LEQ, unary(sig::INT2REAL, var("x"))), sig::RLEQ);
   // Without an environment, the sort of a variable is unknown: integers by default.
-  EXPECT_EQ(instantiate_op(EQ, var("x")), ZEQ);
+  EXPECT_EQ(instantiate_op(sig::EQ, var("x")), sig::ZEQ);
 }
 
 TEST(SortedSignature, WellFormed) {
   // Integers.
-  expect_wellformed(binary(binary(var("x"), ZADD, z(1)), ZLEQ, var("y")));
-  expect_wellformed(binary(binary(var("x"), ZEMOD, var("y")), ZEQ, z(0)));
+  expect_wellformed(binary(binary(var("x"), sig::ZADD, z(1)), sig::ZLEQ, var("y")));
+  expect_wellformed(binary(binary(var("x"), sig::ZEMOD, var("y")), sig::ZEQ, z(0)));
   // Real numbers and conversions.
-  expect_wellformed(binary(binary(unary(INT2REAL, var("x")), RADD, var("r")), REQ, real(2.5)));
-  expect_wellformed(binary(unary(FLOOR, var("a")), ZEQ, var("x")));
-  expect_wellformed(binary(unary(RSQRT, var("a")), RLEQ, binary(var("r"), RNROOT, z(3))));
+  expect_wellformed(binary(binary(unary(sig::INT2REAL, var("x")), sig::RADD, var("r")), sig::REQ, real(2.5)));
+  expect_wellformed(binary(unary(sig::FLOOR, var("a")), sig::ZEQ, var("x")));
+  expect_wellformed(binary(unary(sig::RSQRT, var("a")), sig::RLEQ, binary(var("r"), sig::RNROOT, z(3))));
   // Reification: the Boolean is converted to an integer.
   expect_wellformed(binary(
-    binary(unary(BOOL2INT, binary(var("x"), ZGT, z(4))), ZADD, unary(BOOL2INT, var("b"))),
-    ZNEQ, z(2)));
-  expect_wellformed(binary(var("b"), EQUIV, binary(var("x"), ZLEQ, var("y"))));
-  expect_wellformed(binary(unary(INT2BOOL, var("x")), AND, var("b")));
+    binary(unary(sig::BOOL2INT, binary(var("x"), sig::ZGT, z(4))), sig::ZADD, unary(sig::BOOL2INT, var("b"))),
+    sig::ZNEQ, z(2)));
+  expect_wellformed(binary(var("b"), sig::EQUIV, binary(var("x"), sig::ZLEQ, var("y"))));
+  expect_wellformed(binary(unary(sig::INT2BOOL, var("x")), sig::AND, var("b")));
   // Sets and polymorphic comparisons.
-  expect_wellformed(binary(var("s"), EQ, var("t")));
-  expect_wellformed(binary(var("s"), LEQ, binary(var("t"), UNION, set_z(1, 3))));
-  expect_wellformed(binary(var("s"), SUBSETEQ, empty_set()));
-  expect_wellformed(binary(var("x"), IN, set_z(0, 5)));
-  expect_wellformed(binary(unary(CARD, var("s")), ZLEQ, z(2)));
-  expect_wellformed(binary(var("b"), EQ, boolean(true)));
+  expect_wellformed(binary(var("s"), sig::EQ, var("t")));
+  expect_wellformed(binary(var("s"), sig::LEQ, binary(var("t"), sig::UNION, set_z(1, 3))));
+  expect_wellformed(binary(var("s"), sig::SUBSETEQ, empty_set()));
+  expect_wellformed(binary(var("x"), sig::IN, set_z(0, 5)));
+  expect_wellformed(binary(unary(sig::CARD, var("s")), sig::ZLEQ, z(2)));
+  expect_wellformed(binary(var("b"), sig::EQ, boolean(true)));
   // Objective and extended symbols.
-  expect_wellformed(unary(MINIMIZE, var("a")));
+  expect_wellformed(unary(sig::MINIMIZE, var("a")));
   expect_wellformed(app("search", {}));
 }
 
 TEST(SortedSignature, IllFormed) {
-  expect_illformed(binary(var("x"), RADD, var("r")), "int2real");
-  expect_illformed(binary(var("z"), ZLEQ, z(1)), "Undeclared variable `z`");
-  expect_illformed(binary(var("a"), ZLEQ, var("r")), "floor");
-  expect_illformed(binary(var("b"), ZADD, var("x")), "bool2int");
-  expect_illformed(binary(var("x"), AND, var("b")), "int2bool");
-  expect_illformed(binary(var("s"), EQ, var("x")), "same sort");
-  expect_illformed(unary(ZLEQ, var("x")), "expects 2 argument(s)");
-  expect_illformed(binary(var("x"), IN, set_of({z(1), z(2), real(1.5), real(2.5)})), "same sort");
-  expect_illformed(binary(var("a"), IN, set_z(0, 1)), "`in` expects an element of sort Int");
-  expect_illformed(unary(MAXIMIZE, var("s")), "Int or Real");
+  expect_illformed(binary(var("x"), sig::RADD, var("r")), "int2real");
+  expect_illformed(binary(var("z"), sig::ZLEQ, z(1)), "Undeclared variable `z`");
+  expect_illformed(binary(var("a"), sig::ZLEQ, var("r")), "floor");
+  expect_illformed(binary(var("b"), sig::ZADD, var("x")), "bool2int");
+  expect_illformed(binary(var("x"), sig::AND, var("b")), "int2bool");
+  expect_illformed(binary(var("s"), sig::EQ, var("x")), "same sort");
+  expect_illformed(unary(sig::ZLEQ, var("x")), "expects 2 argument(s)");
+  expect_illformed(binary(var("x"), sig::IN, set_of({z(1), z(2), real(1.5), real(2.5)})), "same sort");
+  expect_illformed(binary(var("a"), sig::IN, set_z(0, 1)), "`in` expects an element of sort Int");
+  expect_illformed(unary(sig::MAXIMIZE, var("s")), "Int or Real");
   // A formula has the sort Bool, also at toplevel: an integer term is not a formula.
-  expect_illformed(unary(BOOL2INT, var("b")), "`and` expects an argument of sort Bool");
+  expect_illformed(unary(sig::BOOL2INT, var("b")), "`and` expects an argument of sort Bool");
   {
     WFDiagnostic<standard_allocator> d;
-    EXPECT_FALSE(is_wellformed(unary(BOOL2INT, boolean(true)), VarEnv<standard_allocator>(), d));
+    EXPECT_FALSE(is_wellformed(unary(sig::BOOL2INT, boolean(true)), VarEnv<standard_allocator>(), d));
     EXPECT_NE(d.message.find("A formula must have the sort Bool, but this term has sort Int (use `int2bool`"), std::string::npos) << "message: " << d.message;
-    EXPECT_FALSE(is_wellformed(binary(exists("x", S::Int), AND, var("x"))));
+    EXPECT_FALSE(is_wellformed(binary(exists("x", S::Int), sig::AND, var("x"))));
     EXPECT_FALSE(is_wellformed(z(1)));
     EXPECT_FALSE(is_wellformed(real(1.5)));
     EXPECT_TRUE(is_wellformed(boolean(true)));
   }
-  expect_illformed(unary(BOOL2INT, boolean(true)), "A formula must have the sort Bool, but this term has sort Int (use `int2bool`", VarEnv<standard_allocator>(), false);
+  expect_illformed(unary(sig::BOOL2INT, boolean(true)), "A formula must have the sort Bool, but this term has sort Int (use `int2bool`", VarEnv<standard_allocator>(), false);
   // Among several conjuncts (or roots), an integer term is reported as an argument of the toplevel conjunction.
   // (`with_decls` adds 7 declarations before them.)
-  expect_illformed(binary(unary(BOOL2INT, var("b")), AND, binary(var("x"), ZLEQ, z(1))), "`and` expects an argument of sort Bool, but argument 8 has sort Int");
+  expect_illformed(binary(unary(sig::BOOL2INT, var("b")), sig::AND, binary(var("x"), sig::ZLEQ, z(1))), "`and` expects an argument of sort Bool, but argument 8 has sort Int");
   // Conflicting declarations.
-  expect_illformed(binary(exists("x", S::Int), AND, exists("x", S::Real)), "declared with the sorts", VarEnv<standard_allocator>(), false);
+  expect_illformed(binary(exists("x", S::Int), sig::AND, exists("x", S::Real)), "declared with the sorts", VarEnv<standard_allocator>(), false);
 }
 
 TEST(SortedSignature, Environment) {
   VarEnv<standard_allocator> env;
   env.extends_vars(0, SymID("x"), S(S::Int));
-  EXPECT_TRUE(is_wellformed(binary(var("x"), ZLEQ, z(1)), env));
-  EXPECT_FALSE(is_wellformed(binary(var("x"), RLEQ, real(1.0)), env));
+  EXPECT_TRUE(is_wellformed(binary(var("x"), sig::ZLEQ, z(1)), env));
+  EXPECT_FALSE(is_wellformed(binary(var("x"), sig::RLEQ, real(1.0)), env));
   // A declaration conflicting with the environment.
   EXPECT_FALSE(is_wellformed(exists("x", S::Bool), env));
   expect_illformed(exists("x", S::Bool), "declared", env, false);
-  expect_illformed(binary(var("x"), RLEQ, real(1.0)), "", env, false);
-  on(unary(INT2REAL, var("x")), [&](const auto& g) {
+  expect_illformed(binary(var("x"), sig::RLEQ, real(1.0)), "", env, false);
+  on(unary(sig::INT2REAL, var("x")), [&](const auto& g) {
     auto s = sort_of_term(g, env);
     ASSERT_TRUE(s.has_value());
     EXPECT_TRUE(s->is_real());
   });
-  on(binary(var("x"), RADD, var("x")), [&](const auto& g) {
+  on(binary(var("x"), sig::RADD, var("x")), [&](const auto& g) {
     EXPECT_FALSE(sort_of_term(g, env).has_value());
   });
 }

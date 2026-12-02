@@ -29,32 +29,32 @@ int value_of_constant(const F& x) {
 template <class F>
 CUDA bool is_tnf(const F& f) {
   return f.is_binary() && f.seq(0).is_variable() &&
-    (f.sig() == ZEQ || f.sig() == EQUIV) &&
+    (f.op() == sig::ZEQ || f.op() == sig::EQUIV) &&
     f.seq(1).is_binary() && f.seq(1).seq(0).is_variable() &&
     f.seq(1).seq(1).is_variable();
 }
 
 namespace impl {
-  inline bool is_neq(Sig sig) {
-    return sig == ZNEQ || sig == RNEQ || sig == NEQ;
+  inline bool is_neq(SymID sig) {
+    return sig == sig::ZNEQ || sig == sig::RNEQ || sig == sig::NEQ;
   }
 
-  inline bool is_ternary_op(Sig sig) {
-    return sig == ZMAX || sig == ZMIN || sig == ZEQ || sig == ZLEQ
+  inline bool is_ternary_op(SymID sig) {
+    return sig == sig::ZMAX || sig == sig::ZMIN || sig == sig::ZEQ || sig == sig::ZLEQ
       || (is_builtin(sig) && !is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig) && !is_conversion(sig));
   }
 }
 
-/** A constraint is in extended ternary form if it is either unary (without NEQ, IN) or of the form `x = (y <op> z)`. */
+/** A constraint is in extended ternary form if it is either unary (without sig::NEQ, sig::IN) or of the form `x = (y <op> z)`. */
 template <class F>
 bool is_extended_ternary_form(const F& f) {
   using impl::is_neq;
   using impl::is_ternary_op;
   int vars = num_vars(f);
-  return (vars == 1 && (f.is(F::E) || (f.is_binary() && !is_neq(f.sig()) && f.sig() != IN && (f.seq(0).is_variable() || f.seq(1).is_variable()) && (f.seq(0).is_constant() || f.seq(1).is_constant())))) ||
-    (vars == 3 && f.is_binary() && f.sig() == ZEQ &&
-       ((f.seq(0).is_variable() && f.seq(1).is_binary() && is_ternary_op(f.seq(1).sig()) && f.seq(1).seq(0).is_variable() && f.seq(1).seq(1).is_variable())
-     || (f.seq(1).is_variable() && f.seq(0).is_binary() && is_ternary_op(f.seq(0).sig()) && f.seq(0).seq(0).is_variable() && f.seq(0).seq(1).is_variable())));
+  return (vars == 1 && (f.is(F::E) || (f.is_binary() && !is_neq(f.op()) && f.op() != sig::IN && (f.seq(0).is_variable() || f.seq(1).is_variable()) && (f.seq(0).is_constant() || f.seq(1).is_constant())))) ||
+    (vars == 3 && f.is_binary() && f.op() == sig::ZEQ &&
+       ((f.seq(0).is_variable() && f.seq(1).is_binary() && is_ternary_op(f.seq(1).op()) && f.seq(1).seq(0).is_variable() && f.seq(1).seq(1).is_variable())
+     || (f.seq(1).is_variable() && f.seq(0).is_binary() && is_ternary_op(f.seq(0).op()) && f.seq(0).seq(0).is_variable() && f.seq(0).seq(1).is_variable())));
 }
 
 namespace impl {
@@ -93,12 +93,12 @@ private:
     return {};
   }
 
-  Ref mk(Sig sig, std::initializer_list<Ref> cs) { return arena.make(sig, cs); }
+  Ref mk(SymID sig, std::initializer_list<Ref> cs) { return arena.make(sig, cs); }
   Ref k(logic_int v) { return arena.make_int(v); }
   bool is_var(Ref r) const { return r.is_var(); }
   bool is_binary(Ref r) const { return arena.is_app(r) && is_builtin(arena.op(r)) && arena.arity(r) == 2; }
   bool is_unary(Ref r) const { return arena.is_app(r) && is_builtin(arena.op(r)) && arena.arity(r) == 1; }
-  Sig sig(Ref r) const { return sig_of(arena.op(r)); }
+  SymID sig(Ref r) const { return arena.op(r); }
   Ref child(Ref r, size_t i) const { return arena.child(r, i); }
   bool is_constant(Ref r) const { return impl::is_constant(arena, r); }
   bool is_constant_var(Ref r) const { return ::lala::is_constant_var(T(arena, r)); }
@@ -131,21 +131,21 @@ public:
     }
     auto sort = T(arena, f).sort();
     Ref var = introduce_var(var_name, *sort);
-    conjunction.push_back(mk(ZEQ, {var, f}));
+    conjunction.push_back(mk(sig::ZEQ, {var, f}));
     return var;
   }
 
 private:
   /** Push a unary constraint if the ternary constraint `x = y <s> z` can be simplified,
    * i.e., `1 <=> y <= z`, `0 <=> y <= z` or `1 <=> y == z` where `y` or `z` is a constant. */
-  bool simplify_to_unary(Ref x, Ref y, Sig s, Ref z) {
+  bool simplify_to_unary(Ref x, Ref y, SymID s, Ref z) {
     if(is_constant_var(x) && (is_constant_var(y) || is_constant_var(z)) &&
-      (s == ZLEQ || (s == ZEQ && value_of_constant(x) == 1)))
+      (s == sig::ZLEQ || (s == sig::ZEQ && value_of_constant(x) == 1)))
     {
       Ref yv = is_constant_var(y) ? k(value_of_constant(y)) : y;
       Ref zv = is_constant_var(z) ? k(value_of_constant(z)) : z;
       if(value_of_constant(x) == 0) {
-        conjunction.push_back(mk(ZGT, {yv, zv}));
+        conjunction.push_back(mk(sig::ZGT, {yv, zv}));
       }
       else {
         conjunction.push_back(mk(s, {yv, zv}));
@@ -156,63 +156,63 @@ private:
   }
 
   /** Push the ternary constraint `x = y <s> z`, and return `x`. */
-  Ref push_ternary(Ref x, Ref y, Sig s, Ref z) {
+  Ref push_ternary(Ref x, Ref y, SymID s, Ref z) {
     if(simplify_to_unary(x, y, s, z)) {
       return x;
     }
     // x = y - z ~~> y = x + z
-    if(s == ZSUB) {
-      conjunction.push_back(mk(ZEQ, {y, mk(ZADD, {x, z})}));
+    if(s == sig::ZSUB) {
+      conjunction.push_back(mk(sig::ZEQ, {y, mk(sig::ZADD, {x, z})}));
       return x;
     }
-    conjunction.push_back(mk(ZEQ, {x, mk(s, {y, z})}));
+    conjunction.push_back(mk(sig::ZEQ, {x, mk(s, {y, z})}));
     return x;
   }
 
   Ref ternarize_unary(Ref f, bool toplevel = false) {
     Ref x = ternarize(child(f, 0));
-    Sig s = sig(f);
+    SymID s = sig(f);
     switch(s) {
       // -x ~~> t = 0 - x
-      case ZNEG: {
-        Ref t = push_ternary(introduce_int_var(), ternarize(k(0)), ZSUB, x);
+      case sig::ZNEG: {
+        Ref t = push_ternary(introduce_int_var(), ternarize(k(0)), sig::ZSUB, x);
         if(toplevel) {
-          return ternarize(mk(ZNEQ, {t, k(0)}), true);
+          return ternarize(mk(sig::ZNEQ, {t, k(0)}), true);
         }
         return t;
       }
       // |x| ~~> t1 = 0 - x /\ t2 = max(x, t1) /\ t2 >= 0
-      case ZABS: {
-        Ref t1 = ternarize(mk(ZNEG, {x}));
+      case sig::ZABS: {
+        Ref t1 = ternarize(mk(sig::ZNEG, {x}));
         Ref t2 = introduce_int_var();
-        compute(mk(ZEQ, {t2, mk(ZMAX, {x, t1})}));
-        compute(mk(ZGEQ, {t2, k(0)}));
+        compute(mk(sig::ZEQ, {t2, mk(sig::ZMAX, {x, t1})}));
+        compute(mk(sig::ZGEQ, {t2, k(0)}));
         if(toplevel) {
-          return ternarize(mk(ZNEQ, {t2, k(0)}), true);
+          return ternarize(mk(sig::ZNEQ, {t2, k(0)}), true);
         }
         return t2;
       }
-      // NOT x ~~> ternarize(x = 0) ~~> t = (x = 0)
-      case NOT: {
+      // not x ~~> ternarize(x = 0) ~~> t = (x = 0)
+      case sig::NOT: {
         // At toplevel, `not x` holds when `x = 0` (for a Boolean in {0,1} as for an integer, which is true when different from 0).
         if(toplevel) {
-          compute(mk(ZEQ, {x, k(0)}));
+          compute(mk(sig::ZEQ, {x, k(0)}));
           return x;
         }
-        return ternarize(mk(ZEQ, {x, k(0)}));
+        return ternarize(mk(sig::ZEQ, {x, k(0)}));
       }
       // In the ternary form, Booleans are integers in {0,1}, hence `bool2int(x)` is `x`.
-      case BOOL2INT: {
+      case sig::BOOL2INT: {
         // At toplevel, `bool2int(x)` holds when `x = 1`.
         if(toplevel) {
-          compute(mk(ZEQ, {x, k(1)}));
+          compute(mk(sig::ZEQ, {x, k(1)}));
         }
         return x;
       }
       // int2bool(x) ~~> ternarize(x != 0)
-      case INT2BOOL: return ternarize(mk(ZNEQ, {x, k(0)}), toplevel);
-      case MINIMIZE:
-      case MAXIMIZE: {
+      case sig::INT2BOOL: return ternarize(mk(sig::ZNEQ, {x, k(0)}), toplevel);
+      case sig::MINIMIZE:
+      case sig::MAXIMIZE: {
         conjunction.push_back(mk(s, {x}));
         return x;
       }
@@ -238,17 +238,17 @@ private:
     return false;
   }
 
-  /** Let `t` be a variable in a logical context, e.g. X OR Y.
+  /** Let `t` be a variable in a logical context, e.g. `X \/ Y`.
    * If `t` is an integer, the semantics is that `t` is true whenever `t != 0`, and not only when `t == 1`. */
-  Ref booleanize(Ref t, Sig s) {
+  Ref booleanize(Ref t, SymID s) {
     if(is_logical(s) && !is_boolean(t)) {
-      return ternarize(mk(ZNEQ, {t, k(0)}));
+      return ternarize(mk(sig::ZNEQ, {t, k(0)}));
     }
     return t;
   }
 
   Ref ternarize_binary(Ref f, bool toplevel) {
-    if(sig(f) == IN && is_var(child(f, 0)) && arena.is_set(child(f, 1))) {
+    if(sig(f) == sig::IN && is_var(child(f, 0)) && arena.is_set(child(f, 1))) {
       if(toplevel) {
         compute(decompose_in_constraint(arena, f));
         // The decomposition of `x in S` does not capture the approximation `x >= min(S) /\ x <= max(S)`.
@@ -273,12 +273,12 @@ private:
     if(toplevel &&
        ((((is_var(child(f, 0)) || is_constant(child(f, 0))) && is_binary(child(f, 1)))
      ||((is_var(child(f, 1)) || is_constant(child(f, 1))) && is_binary(child(f, 0))))
-     && (sig(f) == EQUIV || sig(f) == ZEQ)))
+     && (sig(f) == sig::EQUIV || sig(f) == sig::ZEQ)))
     {
       int left = is_binary(child(f, 0));
       int right = is_binary(child(f, 1));
-      // An IN constraint on the right side is decomposed, and ternarized again.
-      if(sig(child(f, right)) == IN) {
+      // A membership (`sig::IN`) on the right side is decomposed, and ternarized again.
+      if(sig(child(f, right)) == sig::IN) {
         return ternarize(mk(sig(f), {child(f, left), decompose_in_constraint(arena, child(f, right))}), toplevel);
       }
       t0 = ternarize(child(f, left));
@@ -286,7 +286,7 @@ private:
       toplevel = false;
       almost_ternary = true;
     }
-    Sig s = sig(f);
+    SymID s = sig(f);
     t1 = ternarize(child(f, 0));
     t1 = booleanize(t1, s);
     t2 = ternarize(child(f, 1));
@@ -295,9 +295,9 @@ private:
     // Its sort is decided by the result of the operator, and whether we are at toplevel or not.
     if(!almost_ternary) {
       // We don't need to create t0 for these formulas at toplevel.
-      if(toplevel && (s == ZNEQ || s == XOR || s == IMPLY || s == ZGT || s == ZLT)) {}
+      if(toplevel && (s == sig::ZNEQ || s == sig::XOR || s == sig::IMPLY || s == sig::ZGT || s == sig::ZLT)) {}
       else if(is_logical(s) || is_predicate(s)
-        || ((s == ZMIN || s == ZMAX) && is_boolean(t1) && is_boolean(t2)))
+        || ((s == sig::ZMIN || s == sig::ZMAX) && is_boolean(t1) && is_boolean(t2)))
       {
         t0 = toplevel ? ternarize_constant(k(1)) : introduce_bool_var();
       }
@@ -306,48 +306,48 @@ private:
       }
     }
     switch(s) {
-      case AND:
-      case ZMIN: return push_ternary(t0, t1, ZMIN, t2);
-      case OR:
-      case ZMAX: return push_ternary(t0, t1, ZMAX, t2);
-      case ZEQ:
-      case EQUIV: return push_ternary(t0, t1, ZEQ, t2);
+      case sig::AND:
+      case sig::ZMIN: return push_ternary(t0, t1, sig::ZMIN, t2);
+      case sig::OR:
+      case sig::ZMAX: return push_ternary(t0, t1, sig::ZMAX, t2);
+      case sig::ZEQ:
+      case sig::EQUIV: return push_ternary(t0, t1, sig::ZEQ, t2);
       // x xor y ~~> t1 = not t2 /\ t1 = (x = y)
-      case ZNEQ:
-      case XOR: {
+      case sig::ZNEQ:
+      case sig::XOR: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(k(0)), t1, ZEQ, t2);
+          return push_ternary(ternarize_constant(k(0)), t1, sig::ZEQ, t2);
         }
-        push_ternary(ternarize(mk(NOT, {t0})), t1, ZEQ, t2);
+        push_ternary(ternarize(mk(sig::NOT, {t0})), t1, sig::ZEQ, t2);
         return t0;
       }
-      case IMPLY: return ternarize(mk(OR, {mk(NOT, {t1}), t2}), toplevel);
-      case ZLEQ: return push_ternary(t0, t1, ZLEQ, t2);
+      case sig::IMPLY: return ternarize(mk(sig::OR, {mk(sig::NOT, {t1}), t2}), toplevel);
+      case sig::ZLEQ: return push_ternary(t0, t1, sig::ZLEQ, t2);
       // x >= y ~~> y <= x
-      case ZGEQ: return push_ternary(t0, t2, ZLEQ, t1);
+      case sig::ZGEQ: return push_ternary(t0, t2, sig::ZLEQ, t1);
       // x > y ~~> !(x <= y)
-      case ZGT: {
+      case sig::ZGT: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(k(0)), t1, ZLEQ, t2);
+          return push_ternary(ternarize_constant(k(0)), t1, sig::ZLEQ, t2);
         }
-        push_ternary(ternarize(mk(NOT, {t0})), t1, ZLEQ, t2);
+        push_ternary(ternarize(mk(sig::NOT, {t0})), t1, sig::ZLEQ, t2);
         return t0;
       }
       // x < y ~~> y > x ~~> !(y <= x)
-      case ZLT: {
+      case sig::ZLT: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(k(0)), t2, ZLEQ, t1);
+          return push_ternary(ternarize_constant(k(0)), t2, sig::ZLEQ, t1);
         }
-        push_ternary(ternarize(mk(NOT, {t0})), t2, ZLEQ, t1);
+        push_ternary(ternarize(mk(sig::NOT, {t0})), t2, sig::ZLEQ, t1);
         return t0;
       }
-      case ZTMOD:
-      case ZEMOD:
-      case ZFMOD:
-      case ZCMOD: {
+      case sig::ZTMOD:
+      case sig::ZEMOD:
+      case sig::ZFMOD:
+      case sig::ZCMOD: {
         // x mod y ~~> x - y * (x div y), i.e. x mod y = t ~~> x = t + y * (x div y); the value of the modulo is `t`, not `x`.
-        Sig div_sig = corresponding_z_division(s);
-        push_ternary(t1, t0, ZADD, ternarize(mk(ZMUL, {t2, mk(div_sig, {t1, t2})}), false));
+        SymID div_sig = corresponding_z_division(s);
+        push_ternary(t1, t0, sig::ZADD, ternarize(mk(sig::ZMUL, {t2, mk(div_sig, {t1, t2})}), false));
         return t0;
       }
       default: {
@@ -359,7 +359,7 @@ private:
   std::pair<Ref, Ref> binarize_middle(Ref f) {
     size_t n = arena.arity(f);
     assert(n > 2);
-    Sig s = sig(f);
+    SymID s = sig(f);
     battery::vector<Ref, Alloc> left(arena.get_allocator());
     battery::vector<Ref, Alloc> right(arena.get_allocator());
     size_t i;
@@ -377,7 +377,7 @@ private:
   }
 
   Ref ternarize_nary(Ref f, bool toplevel) {
-    Sig s = sig(f);
+    SymID s = sig(f);
     size_t n = arena.arity(f);
     if(is_associative(s)) {
       auto [t1, t2] = binarize_middle(f);
@@ -395,11 +395,11 @@ private:
       if(toplevel) {
         // A Boolean variable is in {0,1}, hence it holds when `f = 1`.
         if(is_boolean(f)) {
-          compute(mk(ZEQ, {f, k(1)}));
+          compute(mk(sig::ZEQ, {f, k(1)}));
           return f;
         }
         // An integer variable holds when it is different from 0.
-        return ternarize(mk(ZNEQ, {f, k(0)}), true);
+        return ternarize(mk(sig::ZNEQ, {f, k(0)}), true);
       }
       return f;
     }
@@ -434,7 +434,7 @@ private:
 
 public:
   void compute(Ref f) {
-    if(arena.is_app_of(f, AND)) {
+    if(arena.is_app_of(f, sig::AND)) {
       size_t n = arena.arity(f);
       for(size_t i = 0; i < n; ++i) {
         compute(child(f, i));
@@ -470,9 +470,9 @@ public:
 /**
  * The stage `ternarize`: the formula held by `arena` (the conjunction of its roots) is transformed into a conjunction of formulas of this form:
  * 1. `x <op> c` where `c` is a constant.
- * 2. `x = (y <op> z)` where `<op>` is a binary integer operator, either arithmetic or a comparison (`ZEQ`, `ZLEQ`).
+ * 2. `x = (y <op> z)` where `<op>` is a binary integer operator, either arithmetic or a comparison (`sig::ZEQ`, `sig::ZLEQ`).
  * This ternary form is used by the lala-pc/PIR solver.
- * In this form, Booleans are integers in {0,1}: `BOOL2INT` is erased and `INT2BOOL(x)` becomes `x != 0`.
+ * In this form, Booleans are integers in {0,1}: `sig::BOOL2INT` is erased and `sig::INT2BOOL(x)` becomes `x != 0`.
  * The roots are replaced by the existentials and the constraints of the ternary form, whose new terms are written in the same arena.
  * The temporary variables are anonymous (`SymID::fresh`), and each constant `k` is a variable `__CONSTANT_<k>` (`constants` are introduced first).
  */

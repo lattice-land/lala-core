@@ -11,10 +11,10 @@
 #include "env.hpp"
 #include "formula_arena.hpp"
 
-/** This file checks that a formula is well-formed with respect to the sorted signature `Sig`.
+/** This file checks that a formula is well-formed with respect to the sorted signature (the built-in symbols of `sig`).
  * The sort of each variable is given by an existential quantifier occurring in the formula, or by the environment.
- * There is no implicit coercion between sorts: Booleans, integers and real numbers must be converted explicitly (`BOOL2INT`, `INT2BOOL`, `INT2REAL`, `FLOOR`, `CEIL`, `TRUNC`).
- * Polymorphic symbols (`EQ`, `LEQ`, ..., set symbols and `ITE`) only require their arguments to have the same sort; they are not resolved to monomorphic symbols.
+ * There is no implicit coercion between sorts: Booleans, integers and real numbers must be converted explicitly (`sig::BOOL2INT`, `sig::INT2BOOL`, `sig::INT2REAL`, `sig::FLOOR`, `sig::CEIL`, `sig::TRUNC`).
+ * Polymorphic symbols (`sig::EQ`, `sig::LEQ`, ..., set symbols and `sig::ITE`) only require their arguments to have the same sort; they are not resolved to monomorphic symbols.
  * Note that the ternary form produced by `ternarize` is not well-formed in general (Booleans are integers in {0,1} there).
  */
 
@@ -81,7 +81,7 @@ private:
   }
 
   static std::string name_of(const F& f) {
-    return f.is(F::Seq) && f.is_builtin() ? std::string(string_of_sig_txt(f.sig())) : std::string("<extended symbol>");
+    return f.is(F::Seq) && f.is_builtin() ? std::string(string_of_sig_txt(f.op())) : std::string("<extended symbol>");
   }
 
   static sort_type make_sort(typename sort_type::Tag tag) { return sort_type(tag); }
@@ -330,74 +330,74 @@ private:
     const auto Bool = sort_type::Bool;
     const auto Int = sort_type::Int;
     const auto Real = sort_type::Real;
-    Sig sig = f.sig();
+    SymID sig = f.op();
     auto result = [&](typename sort_type::Tag tag) { return std::optional<SortInfo>(SortInfo(make_sort(tag))); };
     switch(sig) {
-      case ZNEG: case ZABS:
+      case sig::ZNEG: case sig::ZABS:
         if(!check_arity(f, 1) || !check_all_args(f, args, Int)) { return {}; }
         return result(Int);
-      case ZSUB: case ZPOW:
-      case ZTDIV: case ZTMOD: case ZFDIV: case ZFMOD: case ZCDIV: case ZCMOD: case ZEDIV: case ZEMOD:
+      case sig::ZSUB: case sig::ZPOW:
+      case sig::ZTDIV: case sig::ZTMOD: case sig::ZFDIV: case sig::ZFMOD: case sig::ZCDIV: case sig::ZCMOD: case sig::ZEDIV: case sig::ZEMOD:
         if(!check_arity(f, 2) || !check_all_args(f, args, Int)) { return {}; }
         return result(Int);
-      case ZADD: case ZMUL: case ZMIN: case ZMAX:
+      case sig::ZADD: case sig::ZMUL: case sig::ZMIN: case sig::ZMAX:
         if(!check_min_arity(f, 1) || !check_all_args(f, args, Int)) { return {}; }
         return result(Int);
-      case RNEG: case RABS: case RSQRT: case REXP: case RLN:
-      case RSIN: case RCOS: case RTAN: case RASIN: case RACOS: case RATAN:
-      case RSINH: case RCOSH: case RTANH: case RASINH: case RACOSH: case RATANH:
+      case sig::RNEG: case sig::RABS: case sig::RSQRT: case sig::REXP: case sig::RLN:
+      case sig::RSIN: case sig::RCOS: case sig::RTAN: case sig::RASIN: case sig::RACOS: case sig::RATAN:
+      case sig::RSINH: case sig::RCOSH: case sig::RTANH: case sig::RASINH: case sig::RACOSH: case sig::RATANH:
         if(!check_arity(f, 1) || !check_all_args(f, args, Real)) { return {}; }
         return result(Real);
-      case RSUB: case RDIV: case RPOW: case RLOG:
+      case sig::RSUB: case sig::RDIV: case sig::RPOW: case sig::RLOG:
         if(!check_arity(f, 2) || !check_all_args(f, args, Real)) { return {}; }
         return result(Real);
-      case RNROOT:
+      case sig::RNROOT:
         if(!check_arity(f, 2) || !check_arg(f, 0, args[0], Real) || !check_arg(f, 1, args[1], Int)) { return {}; }
         return result(Real);
-      case RADD: case RMUL: case RMIN: case RMAX:
+      case sig::RADD: case sig::RMUL: case sig::RMIN: case sig::RMAX:
         if(!check_min_arity(f, 1) || !check_all_args(f, args, Real)) { return {}; }
         return result(Real);
-      case FLOOR: case CEIL: case TRUNC:
+      case sig::FLOOR: case sig::CEIL: case sig::TRUNC:
         if(!check_arity(f, 1) || !check_all_args(f, args, Real)) { return {}; }
         return result(Int);
-      case INT2REAL:
+      case sig::INT2REAL:
         if(!check_arity(f, 1) || !check_all_args(f, args, Int)) { return {}; }
         return result(Real);
-      case BOOL2INT:
+      case sig::BOOL2INT:
         if(!check_arity(f, 1) || !check_all_args(f, args, Bool)) { return {}; }
         return result(Int);
-      case INT2BOOL:
+      case sig::INT2BOOL:
         if(!check_arity(f, 1) || !check_all_args(f, args, Int)) { return {}; }
         return result(Bool);
-      case ZEQ: case ZNEQ: case ZLEQ: case ZGEQ: case ZLT: case ZGT:
+      case sig::ZEQ: case sig::ZNEQ: case sig::ZLEQ: case sig::ZGEQ: case sig::ZLT: case sig::ZGT:
         if(!check_arity(f, 2) || !check_all_args(f, args, Int)) { return {}; }
         return result(Bool);
-      case REQ: case RNEQ: case RLEQ: case RGEQ: case RLT: case RGT:
+      case sig::REQ: case sig::RNEQ: case sig::RLEQ: case sig::RGEQ: case sig::RLT: case sig::RGT:
         if(!check_arity(f, 2) || !check_all_args(f, args, Real)) { return {}; }
         return result(Bool);
-      case EQ: case NEQ: case LEQ: case GEQ: case LT: case GT:
+      case sig::EQ: case sig::NEQ: case sig::LEQ: case sig::GEQ: case sig::LT: case sig::GT:
         if(!check_arity(f, 2) || !check_same_sort(f, args).has_value()) { return {}; }
         return result(Bool);
-      case SUBSET: case SUBSETEQ: case SUPSET: case SUPSETEQ:
+      case sig::SUBSET: case sig::SUBSETEQ: case sig::SUPSET: case sig::SUPSETEQ:
         if(!check_arity(f, 2) || !check_set_arg(f, 0, args[0]) || !check_set_arg(f, 1, args[1]) || !check_same_sort(f, args).has_value()) { return {}; }
         return result(Bool);
-      case UNION: case INTERSECTION: case DIFFERENCE: case SYMMETRIC_DIFFERENCE: {
-        if((sig == UNION || sig == INTERSECTION) ? !check_min_arity(f, 1) : !check_arity(f, 2)) { return {}; }
+      case sig::UNION: case sig::INTERSECTION: case sig::DIFFERENCE: case sig::SYMMETRIC_DIFFERENCE: {
+        if((sig == sig::UNION || sig == sig::INTERSECTION) ? !check_min_arity(f, 1) : !check_arity(f, 2)) { return {}; }
         for(int i = 0; i < args.size(); ++i) {
           if(!check_set_arg(f, i, args[i])) { return {}; }
         }
         return check_same_sort(f, args);
       }
-      case COMPLEMENT: case HULL:
+      case sig::COMPLEMENT: case sig::HULL:
         if(!check_arity(f, 1) || !check_set_arg(f, 0, args[0])) { return {}; }
         return args[0];
-      case CONVEX:
+      case sig::CONVEX:
         if(!check_arity(f, 1) || !check_set_arg(f, 0, args[0])) { return {}; }
         return result(Bool);
-      case CARD:
+      case sig::CARD:
         if(!check_arity(f, 1) || !check_set_arg(f, 0, args[0])) { return {}; }
         return result(Int);
-      case IN: {
+      case sig::IN: {
         if(!check_arity(f, 2) || !check_set_arg(f, 1, args[1])) { return {}; }
         if(args[1].sort.has_value()) {
           SortInfo elem(*args[1].sort->sub);
@@ -408,22 +408,22 @@ private:
         }
         return result(Bool);
       }
-      case AND: case OR:
+      case sig::AND: case sig::OR:
         if(!check_all_args(f, args, Bool)) { return {}; }
         return result(Bool);
-      case EQUIV: case XOR:
+      case sig::EQUIV: case sig::XOR:
         if(!check_min_arity(f, 2) || !check_all_args(f, args, Bool)) { return {}; }
         return result(Bool);
-      case IMPLY:
+      case sig::IMPLY:
         if(!check_arity(f, 2) || !check_all_args(f, args, Bool)) { return {}; }
         return result(Bool);
-      case NOT:
+      case sig::NOT:
         if(!check_arity(f, 1) || !check_all_args(f, args, Bool)) { return {}; }
         return result(Bool);
-      case ITE:
+      case sig::ITE:
         if(!check_arity(f, 3) || !check_arg(f, 0, args[0], Bool)) { return {}; }
         return check_same_sort(f, args, 1);
-      case MAXIMIZE: case MINIMIZE:
+      case sig::MAXIMIZE: case sig::MINIMIZE:
         if(!check_arity(f, 1)) { return {}; }
         if(!args[0].is(Int) && !args[0].is(Real)) {
           error(f, "`" + name_of(f) + "` expects an argument of sort Int or Real, but the argument has sort " + args[0].to_string() + ".");

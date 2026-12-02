@@ -56,10 +56,10 @@ TEST(SymID, NamesAreStable) {
 
 TEST(SymID, FormulasAndEnvironments) {
   // Formulas built separately share the symbols of their variables.
-  T f1 = binary(var(SymID("symbol_test_v")), ZLEQ, z(1));
-  T f2 = binary(var(SymID(std::string("symbol_test_v"))), ZLEQ, z(1));
+  T f1 = binary(var(SymID("symbol_test_v")), sig::ZLEQ, z(1));
+  T f2 = binary(var(SymID(std::string("symbol_test_v"))), sig::ZLEQ, z(1));
   EXPECT_TRUE(f1 == f2);
-  EXPECT_TRUE(f1 != binary(var("symbol_test_w"), ZLEQ, z(1)));
+  EXPECT_TRUE(f1 != binary(var("symbol_test_w"), sig::ZLEQ, z(1)));
 
   VarEnv<standard_allocator> env;
   AVar v = env.extends_vars(0, SymID("symbol_test_v"), S(S::Int));
@@ -130,7 +130,7 @@ TEST(SymID, AnonymousVariablesInEnvironments) {
 }
 
 TEST(SymID, BuiltinIdentifiersAreReserved) {
-  // The identifiers of the built-in symbols (`Sig`) are reserved and anonymous.
+  // The identifiers of the built-in symbols (the constants of `sig`) are reserved and anonymous.
   for(int i = 0; i < NUM_BUILTIN_SYMBOLS; ++i) {
     EXPECT_FALSE(SymbolTable::instance().is_named(i));
   }

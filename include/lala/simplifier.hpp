@@ -231,18 +231,18 @@ public:
    */
   template <class Seq>
   CUDA bool i_cse(const Seq& tnf, SimplifierStats& stats) {
-    auto hash = [](const std::tuple<int,Sig,int> &right_tnf) {
+    auto hash = [](const std::tuple<int,SymID,int> &right_tnf) {
       return static_cast<size_t>(std::get<0>(right_tnf))
-           * static_cast<size_t>(std::get<1>(right_tnf))
+           * static_cast<size_t>(std::get<1>(right_tnf).id())
            * static_cast<size_t>(std::get<2>(right_tnf));
     };
     // This equality function also checks for commutative operators (in which case the hash will also be the same).
-    auto equal = [](const std::tuple<int,Sig,int> &l, const std::tuple<int,Sig,int> &r){
+    auto equal = [](const std::tuple<int,SymID,int> &l, const std::tuple<int,SymID,int> &r){
       return std::get<1>(l) == std::get<1>(r)
         && ((std::get<0>(l) == std::get<0>(r) && std::get<2>(l) == std::get<2>(r))
          || (is_commutative(std::get<1>(l)) && std::get<0>(l) == std::get<2>(r) && std::get<2>(l) == std::get<0>(r)));
     };
-    std::unordered_map<std::tuple<int,Sig,int>, int, decltype(hash), decltype(equal)> cs(tnf.size(), hash, equal);
+    std::unordered_map<std::tuple<int,SymID,int>, int, decltype(hash), decltype(equal)> cs(tnf.size(), hash, equal);
     bool has_changed = false;
     bool local_has_changed = true;
     while(local_has_changed) {
@@ -254,7 +254,7 @@ public:
           int x = find(var_of(tnf[i].seq(0)).vid());
           int y = find(var_of(tnf[i].seq(1).seq(0)).vid());
           int z = find(var_of(tnf[i].seq(1).seq(1)).vid());
-          Sig op = tnf[i].seq(1).sig();
+          SymID op = tnf[i].seq(1).op();
           auto p = cs.insert(std::make_pair(std::make_tuple(y, op, z), x));
           if(!p.second) { // `p.second` is false if we detect a collision.
             local_has_changed |= replace_by_equivalence(x, p.first->second, i, eliminated_constraints_by_icse);
@@ -276,11 +276,11 @@ public:
     typename Term<Alloc2>::Children tnf(arena, arena.roots());
     return algebraic_simplify_impl(tnf, stats,
       [&](int i, int y) {
-        Ref mul = arena.make(ZMUL, {Ref::var(env.name_of(AVar{store_aty, y})), Ref::var(SymID("__CONSTANT_2"))});
+        Ref mul = arena.make(sig::ZMUL, {Ref::var(env.name_of(AVar{store_aty, y})), Ref::var(SymID("__CONSTANT_2"))});
         arena.children_mut(arena.roots()[i])[1] = mul;
       },
       [&](int i, int x2, int y2) {
-        Ref leq = arena.make(ZLEQ, {Ref::var(env.name_of(AVar{store_aty, x2})), Ref::var(env.name_of(AVar{store_aty, y2}))});
+        Ref leq = arena.make(sig::ZLEQ, {Ref::var(env.name_of(AVar{store_aty, x2})), Ref::var(env.name_of(AVar{store_aty, y2}))});
         auto cs = arena.children_mut(arena.roots()[i]);
         cs[0] = Ref::var(SymID("__CONSTANT_1"));
         cs[1] = leq;
@@ -303,7 +303,7 @@ private:
         int x = find(var_of(tnf[i].seq(0)).vid());
         int y = find(var_of(tnf[i].seq(1).seq(0)).vid());
         int z = find(var_of(tnf[i].seq(1).seq(1)).vid());
-        Sig sig = tnf[i].seq(1).sig();
+        SymID sig = tnf[i].seq(1).op();
         bool x_is_c = vstore[x].lb() == vstore[x].ub();
         bool y_is_c = vstore[y].lb() == vstore[y].ub();
         bool z_is_c = vstore[z].lb() == vstore[z].ub();
@@ -312,7 +312,7 @@ private:
           std::swap(y, z);
         }
         switch(sig) {
-          case ZADD: {
+          case sig::ZADD: {
             /** x = x + z -> z = 0 and  x = y + x -> y = 0 */
             if(x == y || x == z) {
               int y2 = x == y ? z : y;
@@ -329,7 +329,7 @@ private:
             }
             break;
           }
-          case ZMUL: {
+          case sig::ZMUL: {
             /** x = x * k -> x = 0 (if k != 1), true otherwise. */
             if(x == y && z_is_c) {
               if(vstore[z] != ONE) {
@@ -360,7 +360,7 @@ private:
             }
             break;
           }
-          case ZEDIV: {
+          case sig::ZEDIV: {
             /** x = 1/x -> x \in {-1,1} (over-approximated so the constraint cannot not eliminated) */
             if(vstore[y] == ONE && x == z) {
               has_changed |= vstore[x].meet(universe_type(-1,1));
@@ -383,7 +383,7 @@ private:
             }
             break;
           }
-          case ZEMOD: {
+          case sig::ZEMOD: {
             /** x = x mod x -> x = 0 */
             if(x == y && y == z) {
               vstore[x].meet(ZERO);
@@ -404,8 +404,8 @@ private:
             }
             break;
           }
-          case ZMIN:
-          case ZMAX: {
+          case sig::ZMIN:
+          case sig::ZMAX: {
             /** x = min/max(y, y) -> x = y */
             if(y == z) {
               replace_by_equivalence(x, y, i, stats.eliminated_constraints_by_as());
@@ -415,15 +415,15 @@ private:
             else if(x == y || x == z) {
               int y2 = x == y ? z : y;
               int x2 = x;
-              if(sig == ZMAX) {
+              if(sig == sig::ZMAX) {
                 std::swap(x2, y2);
               }
               replace_by_leq(i, x2, y2);
             }
             break;
           }
-          case EQUIV:
-          case ZEQ: {
+          case sig::EQUIV:
+          case sig::ZEQ: {
             if(vstore[x] == ONE) {
               replace_by_equivalence(y, z, i, stats.eliminated_equality_constraints());
             }
@@ -446,7 +446,7 @@ private:
             }
             break;
           }
-          case ZLEQ: {
+          case sig::ZLEQ: {
             /** x = (x <= k) -> x = 0 (k < 0), x = 1 (k > 0), false (k = 0) */
             if(x == y && z_is_c) {
               int k = vstore[z].lb();
@@ -580,13 +580,13 @@ private:
     if(u.is_top()) { return Ref::boolean(true); }
     Ref var = Ref::var(env.name_of(x));
     if(u.lb().is_top()) {
-      return arena.make(ZLEQ, {var, arena.make_int(u.ub().load())});
+      return arena.make(sig::ZLEQ, {var, arena.make_int(u.ub().load())});
     }
     else if(u.ub().is_top()) {
-      return arena.make(ZGEQ, {var, arena.make_int(u.lb().load())});
+      return arena.make(sig::ZGEQ, {var, arena.make_int(u.lb().load())});
     }
     Ref set = arena.make_set({arena.make_int(u.lb().load()), arena.make_int(u.ub().load())});
-    return arena.make(IN, {var, set});
+    return arena.make(sig::IN, {var, set});
   }
 
   /** The representative of the variable `f`, or its constant if it is eliminated.

@@ -65,10 +65,10 @@ int main() {
   Ref x = Ref::var(SymID("gpu_x"));
   Ref y = Ref::var(SymID("gpu_y"));
   arena->push_root(arena->make_exists(SymID("gpu_x"), Sort<managed_allocator>(Sort<managed_allocator>::Int)));
-  arena->push_root(arena->make(ZLEQ, {x, arena->make_int(10)}));
-  arena->push_root(arena->make(ZEQ, {x, arena->make(ZADD, {y, arena->make_int(5)})}));
-  arena->push_root(arena->make(IN, {y, arena->make_set({arena->make_int(1), arena->make_int(3)})}));
-  arena->push_root(arena->make(ZGEQ, {x, arena->make_int(1LL << 40)}));
+  arena->push_root(arena->make(sig::ZLEQ, {x, arena->make_int(10)}));
+  arena->push_root(arena->make(sig::ZEQ, {x, arena->make(sig::ZADD, {y, arena->make_int(5)})}));
+  arena->push_root(arena->make(sig::IN, {y, arena->make_set({arena->make_int(1), arena->make_int(3)})}));
+  arena->push_root(arena->make(sig::ZGEQ, {x, arena->make_int(1LL << 40)}));
   auto sum = make_unique<long long, managed_allocator>(0);
   auto vars = make_unique<int, managed_allocator>(0);
   auto binaries = make_unique<int, managed_allocator>(0);

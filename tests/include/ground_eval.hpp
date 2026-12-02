@@ -38,19 +38,19 @@ std::optional<logic_int> ground_eval(const Term<Alloc>& t, const Assignment& a) 
     case T::Seq: break;
     default: return {};
   }
-  Sig sig = t.sig();
+  SymID sig = t.op();
   size_t n = t.arity();
   // A symbol applied to a wrong number of arguments has no value.
   switch(sig) {
-    case AND: case OR: case ZADD: case ZMUL: break;
-    case NOT: case ZNEG: case ZABS: case BOOL2INT: case INT2BOOL: if(n != 1) { return {}; } break;
-    case ITE: if(n != 3) { return {}; } break;
+    case sig::AND: case sig::OR: case sig::ZADD: case sig::ZMUL: break;
+    case sig::NOT: case sig::ZNEG: case sig::ZABS: case sig::BOOL2INT: case sig::INT2BOOL: if(n != 1) { return {}; } break;
+    case sig::ITE: if(n != 3) { return {}; } break;
     default: if(n != 2) { return {}; } break;
   }
   auto arg = [&](size_t i) { return ground_eval(t.seq(i), a); };
-  // Short-circuit free evaluation of all arguments, except for the set of `IN`.
+  // Short-circuit free evaluation of all arguments, except for the set of `sig::IN`.
   std::vector<logic_int> v;
-  if(sig != IN) {
+  if(sig != sig::IN) {
     for(size_t i = 0; i < n; ++i) {
       auto x = arg(i);
       if(!x.has_value()) { return {}; }
@@ -59,38 +59,38 @@ std::optional<logic_int> ground_eval(const Term<Alloc>& t, const Assignment& a) 
   }
   auto b = [](bool x) -> std::optional<logic_int> { return x ? 1 : 0; };
   switch(sig) {
-    case AND: { for(auto x : v) { if(x == 0) return 0; } return 1; }
-    case OR: { for(auto x : v) { if(x != 0) return 1; } return 0; }
-    case NOT: return b(v[0] == 0);
-    case IMPLY: return b(v[0] == 0 || v[1] != 0);
-    case EQUIV: return b((v[0] != 0) == (v[1] != 0));
-    case XOR: return b((v[0] != 0) != (v[1] != 0));
-    case ITE: return v[0] != 0 ? v[1] : v[2];
-    case ZEQ: return b(v[0] == v[1]);
-    case ZNEQ: return b(v[0] != v[1]);
-    case ZLEQ: return b(v[0] <= v[1]);
-    case ZLT: return b(v[0] < v[1]);
-    case ZGEQ: return b(v[0] >= v[1]);
-    case ZGT: return b(v[0] > v[1]);
-    case ZADD: { logic_int s = 0; for(auto x : v) { s += x; } return s; }
-    case ZMUL: { logic_int p = 1; for(auto x : v) { p *= x; } return p; }
-    case ZSUB: return v[0] - v[1];
-    case ZNEG: return -v[0];
-    case ZABS: return v[0] < 0 ? -v[0] : v[0];
-    case ZMIN: return v[0] < v[1] ? v[0] : v[1];
-    case ZMAX: return v[0] > v[1] ? v[0] : v[1];
-    case ZTDIV: if(v[1] == 0) return {}; return battery::tdiv(v[0], v[1]);
-    case ZFDIV: if(v[1] == 0) return {}; return battery::fdiv(v[0], v[1]);
-    case ZCDIV: if(v[1] == 0) return {}; return battery::cdiv(v[0], v[1]);
-    case ZEDIV: if(v[1] == 0) return {}; return battery::ediv(v[0], v[1]);
-    case ZTMOD: if(v[1] == 0) return {}; return battery::tmod(v[0], v[1]);
-    case ZFMOD: if(v[1] == 0) return {}; return battery::fmod(v[0], v[1]);
-    case ZCMOD: if(v[1] == 0) return {}; return battery::cmod(v[0], v[1]);
-    case ZEMOD: if(v[1] == 0) return {}; return battery::emod(v[0], v[1]);
-    case ZPOW: if(v[1] < 0) return {}; return battery::ipow(v[0], v[1]);
-    case BOOL2INT: return b(v[0] != 0);
-    case INT2BOOL: return b(v[0] != 0);
-    case IN: {
+    case sig::AND: { for(auto x : v) { if(x == 0) return 0; } return 1; }
+    case sig::OR: { for(auto x : v) { if(x != 0) return 1; } return 0; }
+    case sig::NOT: return b(v[0] == 0);
+    case sig::IMPLY: return b(v[0] == 0 || v[1] != 0);
+    case sig::EQUIV: return b((v[0] != 0) == (v[1] != 0));
+    case sig::XOR: return b((v[0] != 0) != (v[1] != 0));
+    case sig::ITE: return v[0] != 0 ? v[1] : v[2];
+    case sig::ZEQ: return b(v[0] == v[1]);
+    case sig::ZNEQ: return b(v[0] != v[1]);
+    case sig::ZLEQ: return b(v[0] <= v[1]);
+    case sig::ZLT: return b(v[0] < v[1]);
+    case sig::ZGEQ: return b(v[0] >= v[1]);
+    case sig::ZGT: return b(v[0] > v[1]);
+    case sig::ZADD: { logic_int s = 0; for(auto x : v) { s += x; } return s; }
+    case sig::ZMUL: { logic_int p = 1; for(auto x : v) { p *= x; } return p; }
+    case sig::ZSUB: return v[0] - v[1];
+    case sig::ZNEG: return -v[0];
+    case sig::ZABS: return v[0] < 0 ? -v[0] : v[0];
+    case sig::ZMIN: return v[0] < v[1] ? v[0] : v[1];
+    case sig::ZMAX: return v[0] > v[1] ? v[0] : v[1];
+    case sig::ZTDIV: if(v[1] == 0) return {}; return battery::tdiv(v[0], v[1]);
+    case sig::ZFDIV: if(v[1] == 0) return {}; return battery::fdiv(v[0], v[1]);
+    case sig::ZCDIV: if(v[1] == 0) return {}; return battery::cdiv(v[0], v[1]);
+    case sig::ZEDIV: if(v[1] == 0) return {}; return battery::ediv(v[0], v[1]);
+    case sig::ZTMOD: if(v[1] == 0) return {}; return battery::tmod(v[0], v[1]);
+    case sig::ZFMOD: if(v[1] == 0) return {}; return battery::fmod(v[0], v[1]);
+    case sig::ZCMOD: if(v[1] == 0) return {}; return battery::cmod(v[0], v[1]);
+    case sig::ZEMOD: if(v[1] == 0) return {}; return battery::emod(v[0], v[1]);
+    case sig::ZPOW: if(v[1] < 0) return {}; return battery::ipow(v[0], v[1]);
+    case sig::BOOL2INT: return b(v[0] != 0);
+    case sig::INT2BOOL: return b(v[0] != 0);
+    case sig::IN: {
       auto x = arg(0);
       if(!x.has_value() || !t.seq(1).is(T::S)) { return {}; }
       auto set = t.seq(1).s();
@@ -146,7 +146,7 @@ class RandomFormulas {
   T bvar() { return var(pick(2) ? "a" : "b"); }
   T k() { return z(pick(7) - 3); }
 
-  T nary(Sig sig, bool is_int, int depth) {
+  T nary(SymID sig, bool is_int, int depth) {
     std::vector<Ref> cs;
     int n = 2 + pick(2);
     for(int i = 0; i < n; ++i) {
@@ -156,7 +156,7 @@ class RandomFormulas {
   }
 
 public:
-  /** `with_ite`: generate `ITE` terms (not supported by the ternarization). */
+  /** `with_ite`: generate `sig::ITE` terms (not supported by the ternarization). */
   RandomFormulas(unsigned seed, bool with_ite = true): rng(seed), with_ite(with_ite) {}
 
   T int_term(int depth) {
@@ -164,18 +164,18 @@ public:
       return pick(2) ? ivar() : k();
     }
     switch(pick(12)) {
-      case 0: return nary(ZADD, true, depth);
-      case 1: return nary(ZMUL, true, depth);
-      case 2: { T l = int_term(depth - 1); T r = int_term(depth - 1); return binary(l, ZSUB, r); }
-      case 3: return unary(ZNEG, int_term(depth - 1));
-      case 4: return unary(ZABS, int_term(depth - 1));
-      case 5: { T l = int_term(depth - 1); Sig s = pick(2) ? ZMIN : ZMAX; T r = int_term(depth - 1); return binary(l, s, r); }
-      case 6: { Sig divs[] = {ZTDIV, ZFDIV, ZCDIV, ZEDIV}; T l = int_term(depth - 1); Sig s = divs[pick(4)]; T r = int_term(depth - 1); return binary(l, s, r); }
-      case 7: { Sig mods[] = {ZTMOD, ZFMOD, ZCMOD, ZEMOD}; T l = int_term(depth - 1); Sig s = mods[pick(4)]; T r = int_term(depth - 1); return binary(l, s, r); }
-      case 8: return unary(BOOL2INT, bool_term(depth - 1));
-      case 9: if(with_ite) { T c = bool_term(depth - 1); T t = int_term(depth - 1); T e = int_term(depth - 1); return app(ITE, {c, t, e}); } return int_term(depth - 1);
-      case 10: { T l = int_term(depth - 1); return binary(l, ZPOW, z(pick(3))); }
-      default: { T x = ivar(); return binary(x, ZADD, k()); }
+      case 0: return nary(sig::ZADD, true, depth);
+      case 1: return nary(sig::ZMUL, true, depth);
+      case 2: { T l = int_term(depth - 1); T r = int_term(depth - 1); return binary(l, sig::ZSUB, r); }
+      case 3: return unary(sig::ZNEG, int_term(depth - 1));
+      case 4: return unary(sig::ZABS, int_term(depth - 1));
+      case 5: { T l = int_term(depth - 1); SymID s = pick(2) ? sig::ZMIN : sig::ZMAX; T r = int_term(depth - 1); return binary(l, s, r); }
+      case 6: { SymID divs[] = {sig::ZTDIV, sig::ZFDIV, sig::ZCDIV, sig::ZEDIV}; T l = int_term(depth - 1); SymID s = divs[pick(4)]; T r = int_term(depth - 1); return binary(l, s, r); }
+      case 7: { SymID mods[] = {sig::ZTMOD, sig::ZFMOD, sig::ZCMOD, sig::ZEMOD}; T l = int_term(depth - 1); SymID s = mods[pick(4)]; T r = int_term(depth - 1); return binary(l, s, r); }
+      case 8: return unary(sig::BOOL2INT, bool_term(depth - 1));
+      case 9: if(with_ite) { T c = bool_term(depth - 1); T t = int_term(depth - 1); T e = int_term(depth - 1); return app(sig::ITE, {c, t, e}); } return int_term(depth - 1);
+      case 10: { T l = int_term(depth - 1); return binary(l, sig::ZPOW, z(pick(3))); }
+      default: { T x = ivar(); return binary(x, sig::ZADD, k()); }
     }
   }
 
@@ -184,15 +184,15 @@ public:
       return pick(3) ? bvar() : boolean(pick(2));
     }
     switch(pick(12)) {
-      case 0: { Sig cmps[] = {ZEQ, ZNEQ, ZLEQ, ZLT, ZGT, ZGEQ}; T l = int_term(depth - 1); Sig s = cmps[pick(6)]; T r = int_term(depth - 1); return binary(l, s, r); }
-      case 1: { Sig cmps[] = {ZEQ, ZNEQ, ZLEQ, ZLT, ZGT, ZGEQ}; T l = k(); Sig s = cmps[pick(6)]; T r = ivar(); return binary(l, s, r); }
-      case 2: return nary(AND, false, depth);
-      case 3: return nary(OR, false, depth);
-      case 4: return unary(NOT, bool_term(depth - 1));
-      case 5: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, IMPLY, r); }
-      case 6: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, EQUIV, r); }
-      case 7: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, XOR, r); }
-      case 8: return unary(INT2BOOL, int_term(depth - 1));
+      case 0: { SymID cmps[] = {sig::ZEQ, sig::ZNEQ, sig::ZLEQ, sig::ZLT, sig::ZGT, sig::ZGEQ}; T l = int_term(depth - 1); SymID s = cmps[pick(6)]; T r = int_term(depth - 1); return binary(l, s, r); }
+      case 1: { SymID cmps[] = {sig::ZEQ, sig::ZNEQ, sig::ZLEQ, sig::ZLT, sig::ZGT, sig::ZGEQ}; T l = k(); SymID s = cmps[pick(6)]; T r = ivar(); return binary(l, s, r); }
+      case 2: return nary(sig::AND, false, depth);
+      case 3: return nary(sig::OR, false, depth);
+      case 4: return unary(sig::NOT, bool_term(depth - 1));
+      case 5: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, sig::IMPLY, r); }
+      case 6: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, sig::EQUIV, r); }
+      case 7: { T l = bool_term(depth - 1); T r = bool_term(depth - 1); return binary(l, sig::XOR, r); }
+      case 8: return unary(sig::INT2BOOL, int_term(depth - 1));
       case 9: {
         T e = int_term(depth - 1);
         int l = pick(5) - 2;
@@ -202,10 +202,10 @@ public:
           bounds.push_back(test_arena().make_int(l + 3));
         }
         T set = term(test_arena().make_set(battery::span<const Ref>(bounds.data(), bounds.size())));
-        return binary(e, IN, set);
+        return binary(e, sig::IN, set);
       }
-      case 10: { T x = ivar(); T y = ivar(); Sig s = pick(2) ? ZEQ : ZNEQ; return binary(binary(x, ZADD, unary(ZNEG, y)), s, z(0)); }
-      default: { T x = ivar(); T k1 = k(); T k2 = k(); return binary(binary(x, ZADD, k1), ZNEQ, k2); }
+      case 10: { T x = ivar(); T y = ivar(); SymID s = pick(2) ? sig::ZEQ : sig::ZNEQ; return binary(binary(x, sig::ZADD, unary(sig::ZNEG, y)), s, z(0)); }
+      default: { T x = ivar(); T k1 = k(); T k2 = k(); return binary(binary(x, sig::ZADD, k1), sig::ZNEQ, k2); }
     }
   }
 };

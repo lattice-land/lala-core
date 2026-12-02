@@ -31,21 +31,6 @@
 
 namespace lala {
 
-/** The symbol of a function or predicate: its identifier is its `Sig` value (see `NUM_BUILTIN_SYMBOLS`). */
-CUDA constexpr inline SymID sym_of(Sig sig) {
-  return SymID::from_id(static_cast<int>(sig));
-}
-
-/** The `Sig` of the symbol `op`: one of the enumerators for a built-in symbol, and another value for an extended symbol. */
-CUDA constexpr inline Sig sig_of(SymID op) {
-  return static_cast<Sig>(op.id());
-}
-
-/** \return `true` if `op` is a built-in function or predicate symbol (`Sig`), `false` for an extended symbol. */
-CUDA constexpr inline bool is_builtin(SymID op) {
-  return is_builtin(sig_of(op));
-}
-
 /** The kind of a term, stored in the 3 low bits of every reference (`Ref::kind`), and in the header of every block.
  * The immediate kinds (`BOOL`, `INT`, `VAR`) are stored in the reference itself; the other kinds are stored in a block of a `FormulaArena`. */
 enum class TermKind : uint8_t {
@@ -56,7 +41,7 @@ enum class TermKind : uint8_t {
   REAL = 4,     ///< A real number approximated by the interval `[lb, ub]`. Block payload: 2 doubles (4 words).
   SET = 5,      ///< `{l1..u1, ..., ln..un}`. Block payload: `Ref[2n]`, the bounds of the intervals.
   EXISTS = 6,   ///< `var x:sort`. No block payload: `x` and the sort are in the header.
-  APP = 7       ///< `op(c1, ..., cn)`, `op` is a built-in (`Sig`) or an extended symbol. Block payload: `Ref[n]`.
+  APP = 7       ///< `op(c1, ..., cn)`, `op` is a built-in (`sig::`) or an extended symbol. Block payload: `Ref[n]`.
 };
 
 /** A reference to a term, 32 bits: the kind of the term (`TermKind`, 3 low bits) and a 29-bit payload.
@@ -256,7 +241,7 @@ public:
   /** `op(children...)`. If `flatten` and `op` is a built-in associative symbol, the children `op(...)` are merged into the new application. */
   Ref make(SymID op, battery::span<const Ref> children, bool flatten = true) {
     assert(op.is_valid());
-    bool merge = flatten && is_builtin(op) && is_associative(sig_of(op));
+    bool merge = flatten && is_builtin(op) && is_associative(op);
     size_t n = children.size();
     if(merge) {
       n = 0;
@@ -288,16 +273,8 @@ public:
     return res;
   }
 
-  Ref make(Sig sig, battery::span<const Ref> children, bool flatten = true) {
-    return make(sym_of(sig), children, flatten);
-  }
-
   Ref make(SymID op, std::initializer_list<Ref> children, bool flatten = true) {
     return make(op, battery::span<const Ref>(children.begin(), children.size()), flatten);
-  }
-
-  Ref make(Sig sig, std::initializer_list<Ref> children, bool flatten = true) {
-    return make(sym_of(sig), children, flatten);
   }
 
   /** A set of intervals, given by their bounds: `bounds = {l1, u1, l2, u2, ...}`. */
@@ -382,7 +359,7 @@ public:
 
   /** Add `r` to the conjunction of the roots. If `flatten`, a conjunction `r` is split into several roots. */
   void push_root(Ref r, bool flatten = true) {
-    if(flatten && is_app_of(r, sym_of(AND))) {
+    if(flatten && is_app_of(r, sig::AND)) {
       size_t first = r.offset() + 2;
       size_t k = arity(r);
       for(size_t i = 0; i < k; ++i) {
@@ -417,7 +394,6 @@ public:
 
   CUDA bool is_app(Ref r) const { return r.kind() == TermKind::APP; }
   CUDA bool is_app_of(Ref r, SymID op) const { return is_app(r) && this->op(r) == op; }
-  CUDA bool is_app_of(Ref r, Sig sig) const { return is_app_of(r, sym_of(sig)); }
   CUDA bool is_set(Ref r) const { return r.kind() == TermKind::SET; }
   CUDA bool is_exists(Ref r) const { return r.kind() == TermKind::EXISTS; }
   CUDA bool is_real(Ref r) const { return r.kind() == TermKind::REAL; }
@@ -654,7 +630,7 @@ public:
 private:
   void print_op(SymID op) const {
     if(is_builtin(op)) {
-      printf("%s", string_of_sig(sig_of(op)));
+      printf("%s", string_of_sig(op));
     }
     else {
       printf("%s", op.to_string().c_str());
@@ -670,12 +646,12 @@ private:
     }
     bool builtin = is_builtin(op);
     if(builtin && cs.size() == 1) {
-      printf("%s(", string_of_sig(sig_of(op)));
+      printf("%s(", string_of_sig(op));
       print(cs[0]);
       printf(")");
       return;
     }
-    bool isprefix = !builtin || is_prefix(sig_of(op));
+    bool isprefix = !builtin || is_prefix(op);
     if(isprefix) {
       print_op(op);
     }
@@ -692,7 +668,7 @@ private:
           printf(", ");
         }
       }
-      if(builtin && sig_of(op) == AND && top_level && i + 1 != cs.size()) {
+      if(builtin && op == sig::AND && top_level && i + 1 != cs.size()) {
         printf("\n%% ");
       }
     }
@@ -790,8 +766,6 @@ public:
   CUDA SymID op() const { return arena_.op(ref_); }
   /** \pre `is(Seq)`: `true` if the operator is a built-in symbol, whose meaning is known. */
   CUDA bool is_builtin() const { return ::lala::is_builtin(op()); }
-  /** \pre `is(Seq)`: the operator as a `Sig`. An extended symbol is equal to no enumerator of `Sig`. */
-  CUDA Sig sig() const { return sig_of(op()); }
   CUDA size_t arity() const { return arena_.arity(ref_); }
   CUDA Children seq() const { return Children(arena_, arena_.children(ref_)); }
   CUDA this_type seq(size_t i) const { return this_type(arena_, arena_.child(ref_, i)); }
@@ -828,11 +802,11 @@ public:
         if(!is_builtin()) {
           break;
         }
-        auto res = result_sort_of<Allocator>(sig());
+        auto res = result_sort_of<Allocator>(op());
         if(res.has_value()) {
           return res;
         }
-        for(size_t i = (sig() == ITE ? 1 : 0); i < arity(); ++i) {
+        for(size_t i = (op() == sig::ITE ? 1 : 0); i < arity(); ++i) {
           auto subsort = seq(i).sort();
           if(subsort.has_value()) {
             return subsort;
@@ -844,9 +818,9 @@ public:
     return {};
   }
 
-  CUDA bool is_logical() const { return is(Seq) && ::lala::is_logical(sig()); }
-  CUDA bool is_predicate() const { return is(Seq) && ::lala::is_predicate(sig()); }
-  CUDA bool is_comparison() const { return is(Seq) && is_arithmetic_comparison(sig()); }
+  CUDA bool is_logical() const { return is(Seq) && ::lala::is_logical(op()); }
+  CUDA bool is_predicate() const { return is(Seq) && ::lala::is_predicate(op()); }
+  CUDA bool is_comparison() const { return is(Seq) && is_arithmetic_comparison(op()); }
 
   void print() const { arena_.print(ref_, true); }
 };

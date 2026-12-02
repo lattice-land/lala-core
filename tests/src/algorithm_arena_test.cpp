@@ -22,7 +22,6 @@ namespace {
     Ref t = Ref::boolean(true);
     Ref f = Ref::boolean(false);
     Ref k(logic_int v) { return a.make_int(v); }
-    Ref op(Sig s, std::initializer_list<Ref> cs) { return a.make(s, cs, false); }
     Ref op(SymID s, std::initializer_list<Ref> cs) { return a.make(s, cs, false); }
     Ref set(std::initializer_list<logic_int> bounds) {
       battery::vector<Ref> bs;
@@ -44,111 +43,111 @@ namespace {
 
 TEST(ArenaEval, Logical) {
   Builder B;
-  Ref p = B.op(ZLEQ, {B.x, B.k(1)});
-  EXPECT_TRUE(B.same(eval(B.a, B.op(AND, {p, B.t})), p));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(AND, {p, B.f})), B.f));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(AND, {B.t, B.t})), B.t));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(OR, {p, B.t})), B.t));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(OR, {B.f, B.f})), B.f));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(IMPLY, {B.t, p})), p));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(IMPLY, {B.f, p})), B.t));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(IMPLY, {p, B.t})), B.t));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(IMPLY, {p, B.f})), B.op(ZGT, {B.x, B.k(1)})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(EQUIV, {B.t, p})), p));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(EQUIV, {B.f, p})), B.op(NOT, {p})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(EQUIV, {B.t, B.k(0)})), B.f));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(NOT, {B.op(NOT, {B.b})})), B.b));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(NOT, {B.k(3)})), B.f));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(XOR, {B.t, B.f})), B.t));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ITE, {B.t, B.k(1), B.k(2)})), B.k(1)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ITE, {B.f, B.k(1), B.k(2)})), B.k(2)));
+  Ref p = B.op(sig::ZLEQ, {B.x, B.k(1)});
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::AND, {p, B.t})), p));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::AND, {p, B.f})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::AND, {B.t, B.t})), B.t));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::OR, {p, B.t})), B.t));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::OR, {B.f, B.f})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::IMPLY, {B.t, p})), p));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::IMPLY, {B.f, p})), B.t));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::IMPLY, {p, B.t})), B.t));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::IMPLY, {p, B.f})), B.op(sig::ZGT, {B.x, B.k(1)})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::EQUIV, {B.t, p})), p));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::EQUIV, {B.f, p})), B.op(sig::NOT, {p})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::EQUIV, {B.t, B.k(0)})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::NOT, {B.op(sig::NOT, {B.b})})), B.b));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::NOT, {B.k(3)})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::XOR, {B.t, B.f})), B.t));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ITE, {B.t, B.k(1), B.k(2)})), B.k(1)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ITE, {B.f, B.k(1), B.k(2)})), B.k(2)));
 }
 
 TEST(ArenaEval, Arithmetic) {
   Builder B;
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZADD, {B.x, B.k(1), B.k(2)})), B.op(ZADD, {B.x, B.k(3)})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZADD, {B.k(1), B.k(2)})), B.k(3)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZADD, {B.x, B.k(2), B.k(-2)})), B.x));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZADD, {B.t, B.k(2)})), B.k(3)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZMUL, {B.x, B.k(0)})), B.k(0)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZMUL, {B.x, B.k(-1)})), B.op(ZNEG, {B.x})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZMUL, {B.x, B.k(2), B.k(3)})), B.op(ZMUL, {B.x, B.k(6)})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZSUB, {B.x, B.k(0)})), B.x));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZSUB, {B.k(0), B.x})), B.op(ZNEG, {B.x})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZSUB, {B.k(5), B.k(7)})), B.k(-2)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZNEG, {B.op(ZNEG, {B.x})})), B.x));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZABS, {B.k(-3)})), B.k(3)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZMIN, {B.k(2), B.k(3)})), B.k(2)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZMAX, {B.k(2), B.k(3)})), B.k(3)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZFDIV, {B.k(-7), B.k(2)})), B.k(-4)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZTDIV, {B.k(-7), B.k(2)})), B.k(-3)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZEDIV, {B.x, B.k(1)})), B.x));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZCDIV, {B.k(0), B.x})), B.k(0)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZEMOD, {B.k(-7), B.k(2)})), B.k(1)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZTMOD, {B.k(-7), B.k(2)})), B.k(-1)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZPOW, {B.x, B.k(0)})), B.k(1)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZPOW, {B.k(2), B.k(10)})), B.k(1024)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(BOOL2INT, {B.t})), B.k(1)));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(INT2BOOL, {B.k(0)})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZADD, {B.x, B.k(1), B.k(2)})), B.op(sig::ZADD, {B.x, B.k(3)})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZADD, {B.k(1), B.k(2)})), B.k(3)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZADD, {B.x, B.k(2), B.k(-2)})), B.x));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZADD, {B.t, B.k(2)})), B.k(3)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZMUL, {B.x, B.k(0)})), B.k(0)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZMUL, {B.x, B.k(-1)})), B.op(sig::ZNEG, {B.x})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZMUL, {B.x, B.k(2), B.k(3)})), B.op(sig::ZMUL, {B.x, B.k(6)})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZSUB, {B.x, B.k(0)})), B.x));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZSUB, {B.k(0), B.x})), B.op(sig::ZNEG, {B.x})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZSUB, {B.k(5), B.k(7)})), B.k(-2)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZNEG, {B.op(sig::ZNEG, {B.x})})), B.x));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZABS, {B.k(-3)})), B.k(3)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZMIN, {B.k(2), B.k(3)})), B.k(2)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZMAX, {B.k(2), B.k(3)})), B.k(3)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZFDIV, {B.k(-7), B.k(2)})), B.k(-4)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZTDIV, {B.k(-7), B.k(2)})), B.k(-3)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZEDIV, {B.x, B.k(1)})), B.x));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZCDIV, {B.k(0), B.x})), B.k(0)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZEMOD, {B.k(-7), B.k(2)})), B.k(1)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZTMOD, {B.k(-7), B.k(2)})), B.k(-1)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZPOW, {B.x, B.k(0)})), B.k(1)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZPOW, {B.k(2), B.k(10)})), B.k(1024)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::BOOL2INT, {B.t})), B.k(1)));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::INT2BOOL, {B.k(0)})), B.f));
   // A division or a modulo by zero is undefined: it is not evaluated.
-  for(Sig sig : {ZTDIV, ZFDIV, ZCDIV, ZEDIV, ZTMOD, ZFMOD, ZCMOD, ZEMOD}) {
+  for(SymID sig : {sig::ZTDIV, sig::ZFDIV, sig::ZCDIV, sig::ZEDIV, sig::ZTMOD, sig::ZFMOD, sig::ZCMOD, sig::ZEMOD}) {
     Ref d = B.op(sig, {B.k(3), B.k(0)});
     EXPECT_EQ(eval(B.a, d), d);
   }
   // Results that do not fit in a reference.
-  EXPECT_EQ(B.a.int_value(eval(B.a, B.op(ZMUL, {B.k(1 << 20), B.k(1 << 20)}))), logic_int(1) << 40);
+  EXPECT_EQ(B.a.int_value(eval(B.a, B.op(sig::ZMUL, {B.k(1 << 20), B.k(1 << 20)}))), logic_int(1) << 40);
 }
 
 TEST(ArenaEval, Comparisons) {
   Builder B;
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZLEQ, {B.k(1), B.k(2)})), B.t));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZGT, {B.k(1), B.k(2)})), B.f));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZEQ, {B.op(ZADD, {B.x, B.op(ZNEG, {B.y})}), B.k(0)})), B.op(ZEQ, {B.x, B.y})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZNEQ, {B.op(ZADD, {B.x, B.op(ZNEG, {B.y})}), B.k(0)})), B.op(ZNEQ, {B.x, B.y})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZNEQ, {B.op(ZADD, {B.x, B.k(2)}), B.k(5)})), B.op(ZNEQ, {B.x, B.k(3)})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZNEQ, {B.k(3), B.op(ZNEG, {B.x})})), B.op(ZNEQ, {B.k(-3), B.x})));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZNEQ, {B.op(ZNEG, {B.x}), B.k(3)})), B.op(ZNEQ, {B.x, B.k(-3)})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZLEQ, {B.k(1), B.k(2)})), B.t));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZGT, {B.k(1), B.k(2)})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZEQ, {B.op(sig::ZADD, {B.x, B.op(sig::ZNEG, {B.y})}), B.k(0)})), B.op(sig::ZEQ, {B.x, B.y})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZNEQ, {B.op(sig::ZADD, {B.x, B.op(sig::ZNEG, {B.y})}), B.k(0)})), B.op(sig::ZNEQ, {B.x, B.y})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZNEQ, {B.op(sig::ZADD, {B.x, B.k(2)}), B.k(5)})), B.op(sig::ZNEQ, {B.x, B.k(3)})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZNEQ, {B.k(3), B.op(sig::ZNEG, {B.x})})), B.op(sig::ZNEQ, {B.k(-3), B.x})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZNEQ, {B.op(sig::ZNEG, {B.x}), B.k(3)})), B.op(sig::ZNEQ, {B.x, B.k(-3)})));
   // A Boolean and an integer are different constants.
-  EXPECT_TRUE(B.same(eval(B.a, B.op(ZEQ, {B.k(1), B.t})), B.f));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(EQ, {B.set({1, 3}), B.set({1, 3})})), B.t));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(IN, {B.k(2), B.set({1, 3})})), B.t));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(IN, {B.k(4), B.set({1, 3, 5, 5})})), B.f));
-  EXPECT_TRUE(B.same(eval(B.a, B.op(IN, {B.x, B.set({})})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZEQ, {B.k(1), B.t})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::EQ, {B.set({1, 3}), B.set({1, 3})})), B.t));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::IN, {B.k(2), B.set({1, 3})})), B.t));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::IN, {B.k(4), B.set({1, 3, 5, 5})})), B.f));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::IN, {B.x, B.set({})})), B.f));
 }
 
 TEST(ArenaEval, UnchangedFormulasAreNotCopied) {
   Builder B;
-  Ref f = B.op(AND, {B.op(ZLEQ, {B.x, B.k(3)}), B.op(ZEQ, {B.x, B.op(ZADD, {B.y, B.k(2)})}), B.op(SymID("search"), {B.x})});
+  Ref f = B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZEQ, {B.x, B.op(sig::ZADD, {B.y, B.k(2)})}), B.op(SymID("search"), {B.x})});
   size_t bytes = B.a.bytes();
   EXPECT_EQ(eval(B.a, f), f);
   EXPECT_EQ(B.a.bytes(), bytes);
   // A nested conjunction is merged, hence rebuilt.
-  Ref g = B.op(AND, {B.b, B.op(AND, {B.op(ZLEQ, {B.x, B.k(3)}), B.op(ZGEQ, {B.x, B.k(0)})})});
+  Ref g = B.op(sig::AND, {B.b, B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZGEQ, {B.x, B.k(0)})})});
   Ref eg = eval(B.a, g);
   EXPECT_EQ(B.a.arity(eg), 3);
 }
 
 TEST(ArenaEval, Stage) {
   Builder B;
-  Ref p = B.op(ZLEQ, {B.x, B.k(1)});
-  Ref q = B.op(ZLEQ, {B.y, B.k(2)});
-  Ref r = B.op(ZLEQ, {B.z, B.k(3)});
+  Ref p = B.op(sig::ZLEQ, {B.x, B.k(1)});
+  Ref q = B.op(sig::ZLEQ, {B.y, B.k(2)});
+  Ref r = B.op(sig::ZLEQ, {B.z, B.k(3)});
   B.a.push_root(p);
-  B.a.push_root(B.op(AND, {B.t, B.op(ZLEQ, {B.k(1), B.k(2)})}));
-  B.a.push_root(B.op(AND, {q, B.op(OR, {r, B.f})}), false);
+  B.a.push_root(B.op(sig::AND, {B.t, B.op(sig::ZLEQ, {B.k(1), B.k(2)})}));
+  B.a.push_root(B.op(sig::AND, {q, B.op(sig::OR, {r, B.f})}), false);
   eval(B.a);
   ASSERT_EQ(B.a.roots().size(), 3);
   EXPECT_EQ(B.a.roots()[0], p);   // Unchanged roots keep their reference.
   EXPECT_TRUE(B.same(B.a.roots()[1], q));
   EXPECT_TRUE(B.same(B.a.roots()[2], r));
   // A false root makes the formula false; only true roots give an empty conjunction.
-  B.a.push_root(B.op(ZEQ, {B.k(1), B.k(2)}));
+  B.a.push_root(B.op(sig::ZEQ, {B.k(1), B.k(2)}));
   eval(B.a);
   ASSERT_EQ(B.a.roots().size(), 1);
   EXPECT_EQ(B.a.roots()[0], B.f);
   B.a.clear_roots();
   B.a.push_root(B.t);
-  B.a.push_root(B.op(ZLEQ, {B.k(0), B.k(1)}));
+  B.a.push_root(B.op(sig::ZLEQ, {B.k(0), B.k(1)}));
   eval(B.a);
   EXPECT_TRUE(B.a.roots().empty());
 }
@@ -157,39 +156,39 @@ TEST(ArenaEval, Stage) {
 
 TEST(ArenaNegate, Rules) {
   Builder B;
-  Ref p = B.op(ZLEQ, {B.x, B.k(1)});
-  Ref q = B.op(ZEQ, {B.y, B.k(2)});
-  EXPECT_TRUE(B.same(*negate(B.a, p), B.op(ZGT, {B.x, B.k(1)})));
-  EXPECT_TRUE(B.same(*negate(B.a, q), B.op(ZNEQ, {B.y, B.k(2)})));
-  EXPECT_TRUE(B.same(*negate(B.a, B.op(EQ, {B.b, B.t})), B.op(EQ, {B.b, B.f})));
-  EXPECT_TRUE(B.same(*negate(B.a, B.op(AND, {p, q})), B.op(OR, {B.op(ZGT, {B.x, B.k(1)}), B.op(ZNEQ, {B.y, B.k(2)})})));
-  EXPECT_TRUE(B.same(*negate(B.a, B.op(OR, {p, q})), B.op(AND, {B.op(ZGT, {B.x, B.k(1)}), B.op(ZNEQ, {B.y, B.k(2)})})));
-  EXPECT_TRUE(B.same(*negate(B.a, B.b), B.op(NOT, {B.b})));
-  EXPECT_TRUE(B.same(*negate(B.a, B.op(NOT, {p})), p));
+  Ref p = B.op(sig::ZLEQ, {B.x, B.k(1)});
+  Ref q = B.op(sig::ZEQ, {B.y, B.k(2)});
+  EXPECT_TRUE(B.same(*negate(B.a, p), B.op(sig::ZGT, {B.x, B.k(1)})));
+  EXPECT_TRUE(B.same(*negate(B.a, q), B.op(sig::ZNEQ, {B.y, B.k(2)})));
+  EXPECT_TRUE(B.same(*negate(B.a, B.op(sig::EQ, {B.b, B.t})), B.op(sig::EQ, {B.b, B.f})));
+  EXPECT_TRUE(B.same(*negate(B.a, B.op(sig::AND, {p, q})), B.op(sig::OR, {B.op(sig::ZGT, {B.x, B.k(1)}), B.op(sig::ZNEQ, {B.y, B.k(2)})})));
+  EXPECT_TRUE(B.same(*negate(B.a, B.op(sig::OR, {p, q})), B.op(sig::AND, {B.op(sig::ZGT, {B.x, B.k(1)}), B.op(sig::ZNEQ, {B.y, B.k(2)})})));
+  EXPECT_TRUE(B.same(*negate(B.a, B.b), B.op(sig::NOT, {B.b})));
+  EXPECT_TRUE(B.same(*negate(B.a, B.op(sig::NOT, {p})), p));
   EXPECT_TRUE(B.same(*negate(B.a, B.t), B.f));
-  Ref in = B.op(IN, {B.x, B.set({1, 3})});
-  EXPECT_TRUE(B.same(*negate(B.a, in), B.op(NOT, {in})));
-  EXPECT_FALSE(negate(B.a, B.op(ZADD, {B.x, B.y})).has_value());
-  EXPECT_FALSE(negate(B.a, B.op(AND, {p, B.op(XOR, {B.b, B.t})})).has_value());
+  Ref in = B.op(sig::IN, {B.x, B.set({1, 3})});
+  EXPECT_TRUE(B.same(*negate(B.a, in), B.op(sig::NOT, {in})));
+  EXPECT_FALSE(negate(B.a, B.op(sig::ZADD, {B.x, B.y})).has_value());
+  EXPECT_FALSE(negate(B.a, B.op(sig::AND, {p, B.op(sig::XOR, {B.b, B.t})})).has_value());
 }
 
 TEST(ArenaNormalize, Rules) {
   Builder B;
   battery::vector<Ref> extra;
-  EXPECT_TRUE(B.same(normalize(B.a, B.op(NOT, {B.b}), extra), B.op(ZEQ, {B.b, B.k(0)})));
-  EXPECT_TRUE(B.same(normalize(B.a, B.op(NOT, {B.op(ZLEQ, {B.x, B.k(1)})}), extra), B.op(ZGT, {B.x, B.k(1)})));
-  EXPECT_TRUE(B.same(normalize(B.a, B.op(ZLEQ, {B.k(3), B.x}), extra), B.op(ZGEQ, {B.x, B.k(3)})));
-  EXPECT_TRUE(B.same(normalize(B.a, B.op(ZLT, {B.op(ZADD, {B.x, B.k(1)}), B.y}), extra), B.op(ZGT, {B.y, B.op(ZADD, {B.x, B.k(1)})})));
-  EXPECT_TRUE(B.same(normalize(B.a, B.op(IN, {B.x, B.set({2, 2})}), extra), B.op(ZEQ, {B.x, B.k(2)})));
+  EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::NOT, {B.b}), extra), B.op(sig::ZEQ, {B.b, B.k(0)})));
+  EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::NOT, {B.op(sig::ZLEQ, {B.x, B.k(1)})}), extra), B.op(sig::ZGT, {B.x, B.k(1)})));
+  EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::ZLEQ, {B.k(3), B.x}), extra), B.op(sig::ZGEQ, {B.x, B.k(3)})));
+  EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::ZLT, {B.op(sig::ZADD, {B.x, B.k(1)}), B.y}), extra), B.op(sig::ZGT, {B.y, B.op(sig::ZADD, {B.x, B.k(1)})})));
+  EXPECT_TRUE(B.same(normalize(B.a, B.op(sig::IN, {B.x, B.set({2, 2})}), extra), B.op(sig::ZEQ, {B.x, B.k(2)})));
   // `not` of a formula without negation stays.
-  Ref nx = B.op(NOT, {B.op(XOR, {B.b, B.t})});
+  Ref nx = B.op(sig::NOT, {B.op(sig::XOR, {B.b, B.t})});
   EXPECT_TRUE(B.same(normalize(B.a, nx, extra), nx));
   EXPECT_TRUE(extra.empty());
   // The objectives and the extended symbols are collected at the top of conjunctions only.
-  Ref min = B.op(MINIMIZE, {B.x});
+  Ref min = B.op(sig::MINIMIZE, {B.x});
   Ref search = B.op(SymID("search"), {B.x});
   Ref inner = B.op(SymID("inner"), {});
-  normalize(B.a, B.op(AND, {min, B.op(AND, {search}), B.op(OR, {B.b, inner})}), extra);
+  normalize(B.a, B.op(sig::AND, {min, B.op(sig::AND, {search}), B.op(sig::OR, {B.b, inner})}), extra);
   ASSERT_EQ(extra.size(), 2);
   EXPECT_EQ(extra[0], min);
   EXPECT_EQ(extra[1], search);
@@ -197,15 +196,15 @@ TEST(ArenaNormalize, Rules) {
 
 TEST(ArenaNormalize, Stage) {
   Builder B;
-  Ref min = B.op(MINIMIZE, {B.x});
-  B.a.push_root(B.op(ZLEQ, {B.k(3), B.x}));
+  Ref min = B.op(sig::MINIMIZE, {B.x});
+  B.a.push_root(B.op(sig::ZLEQ, {B.k(3), B.x}));
   B.a.push_root(min);
-  B.a.push_root(B.op(ZEQ, {B.y, B.k(2)}));
+  B.a.push_root(B.op(sig::ZEQ, {B.y, B.k(2)}));
   battery::vector<Ref> extra;
   Ref unchanged = B.a.roots()[2];
   normalize(B.a, extra);
   ASSERT_EQ(B.a.roots().size(), 3);
-  EXPECT_TRUE(B.same(B.a.roots()[0], B.op(ZGEQ, {B.x, B.k(3)})));
+  EXPECT_TRUE(B.same(B.a.roots()[0], B.op(sig::ZGEQ, {B.x, B.k(3)})));
   EXPECT_EQ(B.a.roots()[2], unchanged);
   ASSERT_EQ(extra.size(), 1);
   EXPECT_EQ(extra[0], min);
@@ -213,14 +212,14 @@ TEST(ArenaNormalize, Stage) {
 
 TEST(ArenaDecompose, Rules) {
   Builder B;
-  EXPECT_TRUE(B.same(decompose_in_constraint(B.a, B.op(IN, {B.x, B.set({1, 3, 5, 5})})),
-    B.op(OR, {B.op(AND, {B.op(ZGEQ, {B.x, B.k(1)}), B.op(ZLEQ, {B.x, B.k(3)})}), B.op(ZEQ, {B.x, B.k(5)})})));
-  EXPECT_TRUE(B.same(decompose_in_constraint(B.a, B.op(IN, {B.x, B.set({2, 2})})), B.op(ZEQ, {B.x, B.k(2)})));
-  EXPECT_TRUE(B.same(decompose_arith_neq_constraint(B.a, B.op(ZNEQ, {B.x, B.y})), B.op(OR, {B.op(ZLT, {B.x, B.y}), B.op(ZGT, {B.x, B.y})})));
-  Ref p = B.op(ZLEQ, {B.x, B.y});
+  EXPECT_TRUE(B.same(decompose_in_constraint(B.a, B.op(sig::IN, {B.x, B.set({1, 3, 5, 5})})),
+    B.op(sig::OR, {B.op(sig::AND, {B.op(sig::ZGEQ, {B.x, B.k(1)}), B.op(sig::ZLEQ, {B.x, B.k(3)})}), B.op(sig::ZEQ, {B.x, B.k(5)})})));
+  EXPECT_TRUE(B.same(decompose_in_constraint(B.a, B.op(sig::IN, {B.x, B.set({2, 2})})), B.op(sig::ZEQ, {B.x, B.k(2)})));
+  EXPECT_TRUE(B.same(decompose_arith_neq_constraint(B.a, B.op(sig::ZNEQ, {B.x, B.y})), B.op(sig::OR, {B.op(sig::ZLT, {B.x, B.y}), B.op(sig::ZGT, {B.x, B.y})})));
+  Ref p = B.op(sig::ZLEQ, {B.x, B.y});
   EXPECT_EQ(decompose_arith_neq_constraint(B.a, p), p);
   EXPECT_EQ(decompose_in_constraint(B.a, p), p);
-  EXPECT_TRUE(B.same(make_v_op_z(B.a, SymID("x"), ZLEQ, 4), B.op(ZLEQ, {B.x, B.k(4)})));
+  EXPECT_TRUE(B.same(make_v_op_z(B.a, SymID("x"), sig::ZLEQ, 4), B.op(sig::ZLEQ, {B.x, B.k(4)})));
 }
 
 /* --- The transformations preserve the meaning of the formulas --- */
@@ -240,7 +239,7 @@ TEST(ArenaAlgorithms, SameMeaning) {
     EXPECT_TRUE(same_meaning(tf, T(a, n), assignments)) << "normalize";
     auto neg = negate(a, r);
     if(neg.has_value()) {
-      EXPECT_TRUE(same_meaning(T(a, a.make(NOT, {r})), T(a, *neg), assignments)) << "negate";
+      EXPECT_TRUE(same_meaning(T(a, a.make(sig::NOT, {r})), T(a, *neg), assignments)) << "negate";
     }
     EXPECT_TRUE(same_meaning(tf, T(a, decompose_in_constraint(a, r)), assignments)) << "decompose_in";
     EXPECT_TRUE(same_meaning(tf, T(a, decompose_arith_neq_constraint(a, r)), assignments)) << "decompose_neq";

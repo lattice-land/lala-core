@@ -27,40 +27,40 @@ namespace {
       exists("x", S::Int),
       exists("y", S::Int),
       exists("b", S::Bool),
-      binary(var("x"), ZLEQ, z(5)),
-      binary(var("y"), ZEQ, binary(var("x"), ZADD, z(2))),
-      binary(var("b"), EQUIV, binary(var("x"), ZLT, var("y"))),
-      unary(MAXIMIZE, var("y")),
+      binary(var("x"), sig::ZLEQ, z(5)),
+      binary(var("y"), sig::ZEQ, binary(var("x"), sig::ZADD, z(2))),
+      binary(var("b"), sig::EQUIV, binary(var("x"), sig::ZLT, var("y"))),
+      unary(sig::MAXIMIZE, var("y")),
       app("search", {app("input_order", {}), app("indomain_min", {}), var("x"), var("y")})
     });
   }
 }
 
 TEST(Algorithm, Shapes) {
-  on(binary(var("x"), ZLEQ, z(5)), [](const auto& f) {
-    EXPECT_TRUE(is_v_op_constant(f, ZLEQ));
-    EXPECT_TRUE(is_v_op_z(f, ZLEQ));
-    EXPECT_FALSE(is_v_op_z(f, ZLT));
+  on(binary(var("x"), sig::ZLEQ, z(5)), [](const auto& f) {
+    EXPECT_TRUE(is_v_op_constant(f, sig::ZLEQ));
+    EXPECT_TRUE(is_v_op_z(f, sig::ZLEQ));
+    EXPECT_FALSE(is_v_op_z(f, sig::ZLT));
     EXPECT_FALSE(is_var_equality(f));
     EXPECT_TRUE(is_arithmetic_comparison(f));
     EXPECT_TRUE(is_comparison(f));
     EXPECT_FALSE(is_set_comparison(f));
   });
-  on(binary(var("x"), ZLEQ, set_z(1, 2)), [](const auto& f) {
-    EXPECT_TRUE(is_v_op_constant(f, ZLEQ));
-    EXPECT_FALSE(is_v_op_z(f, ZLEQ));
+  on(binary(var("x"), sig::ZLEQ, set_z(1, 2)), [](const auto& f) {
+    EXPECT_TRUE(is_v_op_constant(f, sig::ZLEQ));
+    EXPECT_FALSE(is_v_op_z(f, sig::ZLEQ));
   });
-  on(binary(var("x"), ZEQ, var("y")), [](const auto& f) { EXPECT_TRUE(is_var_equality(f)); });
-  on(binary(var("b"), EQUIV, var("c")), [](const auto& f) { EXPECT_TRUE(is_var_equality(f)); });
-  on(binary(var("x"), ZEQ, z(1)), [](const auto& f) { EXPECT_FALSE(is_var_equality(f)); });
-  on(binary(var("s"), SUBSETEQ, var("t")), [](const auto& f) {
+  on(binary(var("x"), sig::ZEQ, var("y")), [](const auto& f) { EXPECT_TRUE(is_var_equality(f)); });
+  on(binary(var("b"), sig::EQUIV, var("c")), [](const auto& f) { EXPECT_TRUE(is_var_equality(f)); });
+  on(binary(var("x"), sig::ZEQ, z(1)), [](const auto& f) { EXPECT_FALSE(is_var_equality(f)); });
+  on(binary(var("s"), sig::SUBSETEQ, var("t")), [](const auto& f) {
     EXPECT_TRUE(is_set_comparison(f));
     EXPECT_TRUE(is_comparison(f));
     EXPECT_FALSE(is_arithmetic_comparison(f));
   });
-  on(binary(var("x"), ZADD, var("y")), [](const auto& f) {
+  on(binary(var("x"), sig::ZADD, var("y")), [](const auto& f) {
     EXPECT_FALSE(is_comparison(f));
-    EXPECT_FALSE(is_v_op_constant(f, ZADD));
+    EXPECT_FALSE(is_v_op_constant(f, sig::ZADD));
   });
   on(var("x"), [](const auto& f) { EXPECT_FALSE(is_comparison(f)); });
 }
@@ -75,18 +75,18 @@ TEST(Algorithm, Variables) {
     ASSERT_TRUE(v.is(T::E));
     EXPECT_EQ(battery::get<0>(v.exists()), SymID("x"));
   });
-  on(binary(z(1), ZLEQ, binary(var("y"), ZADD, var("x"))), [](const auto& f) {
+  on(binary(z(1), sig::ZLEQ, binary(var("y"), sig::ZADD, var("x"))), [](const auto& f) {
     auto v = var_in(f);
     ASSERT_TRUE(v.is(T::LV));
     EXPECT_EQ(v.lv(), SymID("y"));
     EXPECT_EQ(num_vars(f), 2);
     EXPECT_FALSE(has_one_var(f));
   });
-  on(binary(var("x"), ZLEQ, z(5)), [](const auto& f) {
+  on(binary(var("x"), sig::ZLEQ, z(5)), [](const auto& f) {
     EXPECT_TRUE(has_one_var(f));
     EXPECT_EQ(num_constraints(f), 1);
   });
-  on(binary(z(1), ZLEQ, z(2)), [](const auto& f) {
+  on(binary(z(1), sig::ZLEQ, z(2)), [](const auto& f) {
     EXPECT_EQ(num_vars(f), 0);
     EXPECT_TRUE(var_in(f).is(T::Seq)); // No variable: the formula itself.
   });
@@ -104,36 +104,36 @@ TEST(Algorithm, ObjectiveAndExistentials) {
     EXPECT_TRUE(battery::get<1>(*e).is_bool());
     EXPECT_FALSE(find_existential_of(f, SymID("absent")).has_value());
   });
-  on(unary(MINIMIZE, var("y")), [](const auto& f) { EXPECT_FALSE(find_maximize_var(f).has_value()); });
+  on(unary(sig::MINIMIZE, var("y")), [](const auto& f) { EXPECT_FALSE(find_maximize_var(f).has_value()); });
 }
 
 TEST(Algorithm, Equalities) {
-  on(exists("x", S::Int), [](const auto& f) { EXPECT_EQ(eq_of_decl(f), ZEQ); });
-  on(exists("b", S::Bool), [](const auto& f) { EXPECT_EQ(eq_of_decl(f), EQUIV); });
-  on(binary(exists("r", S::Real), AND, binary(var("r"), RLEQ, real(1.0, 1.0))),
-    [](const auto& f) { EXPECT_EQ(eq_of_decl(f), REQ); });
-  on(z(3), [](const auto& f) { EXPECT_EQ(eq_of_value(f), ZEQ); });
-  on(boolean(true), [](const auto& f) { EXPECT_EQ(eq_of_value(f), EQUIV); });
+  on(exists("x", S::Int), [](const auto& f) { EXPECT_EQ(eq_of_decl(f), sig::ZEQ); });
+  on(exists("b", S::Bool), [](const auto& f) { EXPECT_EQ(eq_of_decl(f), sig::EQUIV); });
+  on(binary(exists("r", S::Real), sig::AND, binary(var("r"), sig::RLEQ, real(1.0, 1.0))),
+    [](const auto& f) { EXPECT_EQ(eq_of_decl(f), sig::REQ); });
+  on(z(3), [](const auto& f) { EXPECT_EQ(eq_of_value(f), sig::ZEQ); });
+  on(boolean(true), [](const auto& f) { EXPECT_EQ(eq_of_value(f), sig::EQUIV); });
   on(set_z(1, 3), [](const auto& f) {
-    EXPECT_EQ(eq_of_value(f), EQ);
-    EXPECT_EQ(instantiate_op(LEQ, f), LEQ);
+    EXPECT_EQ(eq_of_value(f), sig::EQ);
+    EXPECT_EQ(instantiate_op(sig::LEQ, f), sig::LEQ);
   });
-  on(real(1.5, 1.5), [](const auto& f) { EXPECT_EQ(instantiate_op(LEQ, f), RLEQ); });
-  on(var("x"), [](const auto& f) { EXPECT_EQ(instantiate_op(NEQ, f), ZNEQ); });
+  on(real(1.5, 1.5), [](const auto& f) { EXPECT_EQ(instantiate_op(sig::LEQ, f), sig::RLEQ); });
+  on(var("x"), [](const auto& f) { EXPECT_EQ(instantiate_op(sig::NEQ, f), sig::ZNEQ); });
 }
 
 TEST(Algorithm, TernaryForm) {
-  on(binary(var("x"), ZEQ, binary(var("y"), ZMUL, var("z"))), [](const auto& f) {
+  on(binary(var("x"), sig::ZEQ, binary(var("y"), sig::ZMUL, var("z"))), [](const auto& f) {
     EXPECT_TRUE(is_tnf(f));
     EXPECT_TRUE(is_extended_ternary_form(f));
     EXPECT_EQ(num_tcn_constraints(f), 1);
   });
-  on(binary(var("x"), ZLEQ, z(4)), [](const auto& f) {
+  on(binary(var("x"), sig::ZLEQ, z(4)), [](const auto& f) {
     EXPECT_FALSE(is_tnf(f));
     EXPECT_TRUE(is_extended_ternary_form(f));
     EXPECT_EQ(num_tcn_constraints(f), 0);
   });
-  on(binary(var("x"), ZNEQ, z(4)), [](const auto& f) {
+  on(binary(var("x"), sig::ZNEQ, z(4)), [](const auto& f) {
     EXPECT_FALSE(is_extended_ternary_form(f));
   });
   // An extended symbol has the shape of a unary or ternary constraint, but its meaning is unknown.
@@ -141,7 +141,7 @@ TEST(Algorithm, TernaryForm) {
     EXPECT_FALSE(is_extended_ternary_form(f));
     EXPECT_EQ(num_tcn_constraints(f), 0);
   });
-  on(binary(var("x"), ZEQ, app("foo", {var("y"), var("z")})), [](const auto& f) {
+  on(binary(var("x"), sig::ZEQ, app("foo", {var("y"), var("z")})), [](const auto& f) {
     EXPECT_FALSE(is_tnf(f));
     EXPECT_FALSE(is_extended_ternary_form(f));
   });
@@ -154,7 +154,7 @@ TEST(Algorithm, TernaryForm) {
 TEST(Algorithm, Statistics) {
   FormulaStatistics s = analyze_formula(model());
   EXPECT_EQ(s.num_vars, 3);
-  EXPECT_EQ(s.reified_predicates.at(ZLT), 1);
+  EXPECT_EQ(s.reified_predicates.at(sig::ZLT), 1);
   // The statistics of an arena are those of the conjunction of its roots.
   Arena arena;
   set_roots(arena, model());

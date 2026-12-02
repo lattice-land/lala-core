@@ -58,17 +58,13 @@ inline T app(SymID op, std::initializer_list<T> cs, bool flatten = true) {
   return term(test_arena().make(op, battery::span<const Ref>(refs.data(), refs.size()), flatten));
 }
 
-inline T app(Sig sig, std::initializer_list<T> cs, bool flatten = true) {
-  return app(sym_of(sig), cs, flatten);
-}
-
 /** An application of the extended symbol `name` (never flattened). */
 inline T app(const char* name, std::initializer_list<T> cs) {
   return app(SymID(name), cs, false);
 }
 
-inline T unary(Sig sig, const T& x) { return app(sig, {x}); }
-inline T binary(const T& l, Sig sig, const T& r, bool flatten = true) { return app(sig, {l, r}, flatten); }
+inline T unary(SymID sig, const T& x) { return app(sig, {x}); }
+inline T binary(const T& l, SymID sig, const T& r, bool flatten = true) { return app(sig, {l, r}, flatten); }
 
 /** The conjunction of the terms of `cs`. */
 inline T conj(const std::vector<T>& cs) {
@@ -76,7 +72,7 @@ inline T conj(const std::vector<T>& cs) {
   for(const T& c : cs) {
     refs.push_back(c.ref());
   }
-  return term(test_arena().make(AND, battery::span<const Ref>(refs.data(), refs.size())));
+  return term(test_arena().make(sig::AND, battery::span<const Ref>(refs.data(), refs.size())));
 }
 
 /** Set the roots of `arena` to the conjuncts of `f` (a term of any arena). */
@@ -97,7 +93,7 @@ inline T conjunction_of(const Arena& arena) {
   if(refs.size() == 1) {
     return term(refs[0]);
   }
-  return term(test_arena().make(AND, battery::span<const Ref>(refs.data(), refs.size()), false));
+  return term(test_arena().make(sig::AND, battery::span<const Ref>(refs.data(), refs.size()), false));
 }
 
 } // namespace lala::testing
