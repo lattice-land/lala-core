@@ -34,7 +34,7 @@ TEST(Ref, InlineIntegers) {
     ASSERT_TRUE(Ref::fits_inline(v));
     Ref r = Ref::small_int(v);
     EXPECT_TRUE(r.is_small_int());
-    EXPECT_FALSE(r.is_node() || r.is_var() || r.is_bool());
+    EXPECT_FALSE(r.is_block() || r.is_var() || r.is_bool());
     EXPECT_EQ(r.small_int_value(), v);
   }
   EXPECT_FALSE(Ref::fits_inline(logic_int(Ref::MAX_INT) + 1));
@@ -77,7 +77,7 @@ TEST(FormulaArena, BigIntegers) {
   for(logic_int v : {logic_int(Ref::MAX_INT) + 1, logic_int(Ref::MIN_INT) - 1,
                      std::numeric_limits<logic_int>::max(), std::numeric_limits<logic_int>::min(), logic_int(1) << 40}) {
     Ref r = a.make_int(v);
-    EXPECT_TRUE(r.is_node());
+    EXPECT_TRUE(r.is_block());
     EXPECT_TRUE(a.is_int(r));
     EXPECT_EQ(a.int_value(r), v);
     EXPECT_EQ(T(a, r).z(), v);
@@ -108,7 +108,7 @@ TEST(FormulaArena, Applications) {
   EXPECT_EQ(a.child(eq, 0), x);
   EXPECT_EQ(a.child(eq, 1), sum);
   EXPECT_EQ(sig_of(a.op(sum)), ZADD);
-  // `x = y + z`-like constraint: two nodes of 16 bytes.
+  // `x = y + z`-like constraint: two blocks of 16 bytes.
   EXPECT_EQ(a.bytes(), 32);
   // Extended symbols, including nullary ones.
   Ref input_order = a.make(SymID("input_order"), {});
@@ -214,12 +214,12 @@ TEST(FormulaArena, InPlaceEdits) {
   Ref y = Ref::var(SymID("ip_y"));
   Ref f = a.make(ZLEQ, {x, a.make_int(5)});
   size_t bytes = a.bytes();
-  a.children_mut(f)[1] = y;                // A leaf replaced by another leaf.
+  a.children_mut(f)[1] = y;                // An immediate term replaced by another one.
   a.set_op(f, sym_of(ZLT));
   EXPECT_EQ(sig_of(a.op(f)), ZLT);
   EXPECT_EQ(a.child(f, 1), y);
   Ref g = a.make(ZADD, {x, y});
-  a.children_mut(f)[0] = g;                // A leaf replaced by a node.
+  a.children_mut(f)[0] = g;                // An immediate term replaced by a block.
   EXPECT_EQ(a.child(f, 0), g);
   EXPECT_EQ(a.bytes(), bytes + 16);
 }
@@ -254,7 +254,7 @@ TEST(FormulaArena, RefsSurviveGrowth) {
 }
 
 TEST(FormulaArena, ChildrenOfTheSameArena) {
-  // Building a node from the children of another node of the same arena, while the buffer reallocates.
+  // Building an application from the children of another application of the same arena, while the buffer reallocates.
   Arena a;
   battery::vector<Ref> leaves;
   for(int i = 0; i < 100; ++i) {
@@ -296,9 +296,9 @@ TEST(FormulaArena, Compact) {
   a.compact();
   EXPECT_LT(a.bytes(), bytes_before);
   EXPECT_TRUE(same_roots(a, before));
-  // The shared node is still shared.
+  // The shared block is still shared.
   EXPECT_EQ(a.child(a.roots()[0], 0), a.child(a.roots()[1], 0));
-  // 2 + 2 + 2 (shared) app nodes of 16 bytes, a big integer (16), a real (24), an existential (8) and a set of one interval (16).
+  // 2 + 2 + 2 (shared) application blocks of 16 bytes, a big integer (16), a real (24), an existential (8) and a set of one interval (16).
   EXPECT_EQ(a.bytes(), 3 * 16 + 16 + 24 + 8 + 16);
   a.compact(); // Idempotent.
   EXPECT_TRUE(same_roots(a, before));

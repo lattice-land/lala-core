@@ -270,7 +270,7 @@ public:
   }
 
   /** Perform algebraic simplification on the TNF of `arena`: its roots, at the positions given to `initialize_tnf`.
-   * The rewritten constraints are edited in place (their nodes are not shared). */
+   * The rewritten constraints are edited in place (their blocks are not shared). */
   template <class Alloc2>
   bool algebraic_simplify(FormulaArena<Alloc2>& arena, SimplifierStats& stats) {
     typename Term<Alloc2>::Children tnf(arena, arena.roots());

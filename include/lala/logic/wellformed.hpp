@@ -144,7 +144,7 @@ private:
 
 public:
   /** The formula held by `arena` (the conjunction of its roots, read as `Term`s) is a formula.
-   * The diagnostics are those of the conjunction `and(roots...)`, although the arena has no such node. */
+   * The diagnostics are those of the conjunction `and(roots...)`, although the arena has no such term. */
   template <class Alloc2>
   bool check_roots(const FormulaArena<Alloc2>& arena) {
     auto roots = arena.roots();

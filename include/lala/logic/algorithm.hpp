@@ -485,11 +485,11 @@ FormulaStatistics analyze_formula(const F& f) {
 
 /* --- Construction on a `FormulaArena` ---
  * The following functions build their result in a `FormulaArena`.
- * A node is rebuilt only when one of its children changed or a simplification applies: on a formula already simplified, they allocate nothing.
+ * A term is rebuilt only when one of its children changed or a simplification applies: on a formula already simplified, they allocate no block.
  * The stages `eval(arena)` and `normalize(arena, extra)` rewrite the roots of the arena in place (see `FormulaArena`). */
 
 namespace impl {
-  /** `sig(cs)`, reusing `original` (if valid) when it is already this node. */
+  /** `sig(cs)`, reusing `original` (if valid) when it is already this term. */
   template <class Alloc>
   Ref make_or_reuse(FormulaArena<Alloc>& arena, Sig sig, battery::span<const Ref> cs, std::optional<Ref> original) {
     if(original.has_value() && arena.is_app_of(*original, sig)) {
@@ -651,7 +651,7 @@ std::optional<Ref> negate(FormulaArena<Alloc>& arena, Ref f) {
 
 namespace impl {
   /** Evaluate the built-in symbol `sig` on its (evaluated) children `cs`: constant folding and the simplifications with neutral and absorbing elements.
-   * `original` is the node `sig(cs)` if it already exists. */
+   * `original` is the term `sig(cs)` if it already exists. */
   template <class Alloc>
   Ref eval_seq(FormulaArena<Alloc>& arena, Sig sig, const battery::vector<Ref, Alloc>& csv, std::optional<Ref> original) {
     battery::span<const Ref> seq(csv.data(), csv.size());
@@ -806,7 +806,7 @@ namespace impl {
         if(residual.size() == 1) {
           return residual[0];
         }
-        // The constants are folded at the end: the original node is reused if it already had this shape (e.g. `x + 3`).
+        // The constants are folded at the end: the original term is reused if it already had this shape (e.g. `x + 3`).
         return make_or_reuse(arena, sig, residual, original);
       }
       case ZSUB: {

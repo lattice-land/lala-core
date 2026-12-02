@@ -222,7 +222,7 @@ TEST(Ternarize, KeepsTheTernaryConstraints) {
   EXPECT_EQ(a.roots()[0], ex);
   EXPECT_EQ(a.roots()[3], c1);
   EXPECT_EQ(a.roots()[4], c2);
-  EXPECT_EQ(a.bytes(), bytes); // Nothing to ternarize: no node is added.
+  EXPECT_EQ(a.bytes(), bytes); // Nothing to ternarize: no block is added.
 }
 
 TEST(Ternarize, Shapes) {

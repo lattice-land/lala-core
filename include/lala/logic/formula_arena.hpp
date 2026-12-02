@@ -17,18 +17,16 @@
 
 /** A compact representation of formulas.
  *
- * All the nodes of a formula are stored in a single buffer, the `FormulaArena`, and a node refers to its children by `Ref`, a 32-bit handle.
- * Variables, Booleans and small integers are stored inside the `Ref` itself, so they take no node.
- * Compared to the former tree representation `TFormula` (80 bytes per node, including each occurrence of a variable or constant), this takes 7-10x less memory on the MiniZinc Challenge instances.
+ * Every term (variable, constant, application, set, existential, ...) is referred to by a `Ref`, 32 bits.
+ * Variables, Booleans and small integers are immediate: their value is stored in the `Ref` itself.
+ * The other terms are stored in a block of the arena: a header word followed by their payload (e.g., the `Ref`s of the children of an application).
+ * The `Ref` of such a term holds the offset of its block in the buffer of the arena, in 32-bit words.
  *
- * A formula is a first-order logical formula, and everything is represented at the same level (term, formula, predicate, variable, constant).
- * This is convenient when modelling, to avoid creating intermediate Boolean variables when reifying: we can have `x + (x > y \/ y > x + 4) >= 1`.
  * Differently from first-order logic, the existential quantifier does not have a subformula, i.e., we write \f$ \exists{x:Int} \land \exists{y:Int} \land x < y\f$.
  * This semantics comes from "dynamic predicate logic" where a formula is interpreted in a context (here the abstract element).
- * The abstract domain in which a formula is interpreted is not part of the formula: it is chosen by the interpretation functions.
  *
- * A `Ref` is the index of a node in its arena: holding the same `Ref` in several places is free, and the node is shared.
- * Consequently, an in-place edit (`children_mut`, `set_op`) is visible through every `Ref` to that node: only edit nodes you created and did not share. */
+ * Holding the same `Ref` to a block in several places is free, and the block is shared.
+ * Consequently, an in-place edit (`children_mut`, `set_op`) is visible through every `Ref` to that block: only edit blocks you created and did not share. */
 
 namespace lala {
 
@@ -48,14 +46,14 @@ CUDA constexpr inline bool is_builtin(SymID op) {
 }
 
 /** A reference to a term, 32 bits: a 2-bit tag (low bits) and a 30-bit payload.
- * Variables (`VAR`, the payload is the identifier of the symbol), Booleans (`BOOL`) and integers in `[MIN_INT, MAX_INT]` (`INT`) live in the reference itself.
- * Every other term is a node in a `FormulaArena` (`NODE`), and the payload is its offset in the buffer of the arena. */
+ * Immediate terms are stored in the reference itself: variables (`VAR`, the payload is the identifier of the symbol), Booleans (`BOOL`) and integers in `[MIN_INT, MAX_INT]` (`INT`).
+ * Every other term is stored in a block of a `FormulaArena` (`BLOCK`), and the payload is the offset of the block in the buffer of the arena, in 32-bit words. */
 class Ref {
   uint32_t bits;
   CUDA constexpr explicit Ref(uint32_t bits): bits(bits) {}
 
 public:
-  enum Tag : uint32_t { NODE = 0, VAR = 1, INT = 2, BOOL = 3 };
+  enum Tag : uint32_t { BLOCK = 0, VAR = 1, INT = 2, BOOL = 3 };
   static constexpr int32_t MIN_INT = -(1 << 29);
   static constexpr int32_t MAX_INT = (1 << 29) - 1;
   static constexpr uint32_t MAX_PAYLOAD = (1u << 30) - 1;
@@ -65,9 +63,9 @@ public:
 
   CUDA static constexpr Ref from_bits(uint32_t b) { return Ref(b); }
 
-  CUDA static constexpr Ref node(uint32_t offset) {
+  CUDA static constexpr Ref block(uint32_t offset) {
     assert(offset <= MAX_PAYLOAD);
-    return Ref((offset << 2) | NODE);
+    return Ref((offset << 2) | BLOCK);
   }
 
   CUDA static constexpr Ref var(SymID x) {
@@ -90,12 +88,12 @@ public:
   }
 
   CUDA constexpr Tag tag() const { return static_cast<Tag>(bits & 3u); }
-  CUDA constexpr bool is_node() const { return tag() == NODE; }
+  CUDA constexpr bool is_block() const { return tag() == BLOCK; }
   CUDA constexpr bool is_var() const { return tag() == VAR; }
   CUDA constexpr bool is_small_int() const { return tag() == INT; }
   CUDA constexpr bool is_bool() const { return tag() == BOOL; }
 
-  CUDA constexpr uint32_t offset() const { assert(is_node()); return bits >> 2; }
+  CUDA constexpr uint32_t offset() const { assert(is_block()); return bits >> 2; }
   CUDA constexpr SymID var() const { assert(is_var()); return SymID::from_id(static_cast<int>(bits >> 2)); }
   CUDA constexpr bool boolean() const { assert(is_bool()); return (bits >> 2) != 0; }
   /** Arithmetic right shift (defined since C++20) restores the sign. */
@@ -108,8 +106,8 @@ public:
 
 static_assert(sizeof(Ref) == 4);
 
-/** The kinds of node, stored in the 3 low bits of the first word of a node. */
-enum class NodeKind : uint8_t {
+/** The kinds of block, stored in the 3 low bits of the first word of a block. */
+enum class BlockKind : uint8_t {
   APP = 0,      ///< `op(c1, ..., cn)`, `op` is a built-in (`Sig`) or an extended symbol. Payload: `Ref[n]`.
   SET = 1,      ///< `{l1..u1, ..., ln..un}`. Payload: `Ref[2n]`, the bounds of the intervals.
   EXISTS = 2,   ///< `var x:sort`. No payload: `x` and the sort are in the header.
@@ -118,20 +116,20 @@ enum class NodeKind : uint8_t {
   FORWARDED = 7 ///< Internal to `FormulaArena::compact`.
 };
 
-/** The header of a node, decoded from its first two words: `word0 = kind | n << 3` and `word1 = sym`. */
-struct NodeHeader {
-  NodeKind kind;
+/** The header of a block, decoded from its first two words: `word0 = kind | n << 3` and `word1 = sym`. */
+struct BlockHeader {
+  BlockKind kind;
   /** APP: the arity. SET: the number of intervals. EXISTS: the code of the sort (4 bits per nesting level, see `FormulaArena`). */
   uint32_t n;
   /** APP: the operator. EXISTS: the variable. */
   SymID sym;
 };
 
-/** The nodes of a formula, in a single buffer, and the roots of the formula: the formula is the conjunction of its roots (`true` if there is none).
- * Every 32-bit word of the buffer is a `Ref`; the header and the payload of a node are stored as raw bits (`Ref::from_bits`).
- * Hence the children of a node are a real array of `Ref`, and `children()` is a span over the buffer, on the host and on the device.
+/** The blocks of a formula, in a single buffer, and the roots of the formula: the formula is the conjunction of its roots (`true` if there is none).
+ * Every 32-bit word of the buffer is a `Ref`; the header and the payload of a block are stored as raw bits (`Ref::from_bits`).
+ * Hence the children of an application are a real array of `Ref`, and `children()` is a span over the buffer, on the host and on the device.
  * A `Ref` remains valid when the buffer grows, but a span returned by `children()` does not survive a `make*` that reallocates the buffer.
- * `compact()` renumbers the nodes: only the roots survive it.
+ * `compact()` moves the blocks: only the roots survive it.
  * The construction functions are host-only. */
 template <class Allocator = battery::standard_allocator>
 class FormulaArena {
@@ -140,7 +138,7 @@ public:
   using this_type = FormulaArena<Allocator>;
   using sort_type = Sort<Allocator>;
 
-  /** The maximal arity of a node, and maximal number of intervals of a set. */
+  /** The maximal arity of an application, and maximal number of intervals of a set. */
   static constexpr uint32_t MAX_N = (1u << 29) - 1;
   /** The maximal nesting of sorts (e.g., `Set of Set of Int` has depth 3). */
   static constexpr int MAX_SORT_DEPTH = 7;
@@ -164,8 +162,8 @@ private:
     words.push_back(Ref::from_bits(w));
   }
 
-  /** Push the header of a node; the capacity must have been ensured before. */
-  uint32_t push_header(NodeKind kind, uint32_t n, int sym) {
+  /** Push the header of a block; the capacity must have been ensured before. */
+  uint32_t push_header(BlockKind kind, uint32_t n, int sym) {
     assert(fits_n(n));
     assert(words.size() <= Ref::MAX_PAYLOAD);
     uint32_t offset = static_cast<uint32_t>(words.size());
@@ -174,13 +172,13 @@ private:
     return offset;
   }
 
-  CUDA static size_t size_of(NodeKind kind, uint32_t n) {
+  CUDA static size_t size_of(BlockKind kind, uint32_t n) {
     switch(kind) {
-      case NodeKind::APP: return 2 + n;
-      case NodeKind::SET: return 2 + 2 * static_cast<size_t>(n);
-      case NodeKind::EXISTS: return 2;
-      case NodeKind::BIG_INT: return 4;
-      case NodeKind::REAL: return 6;
+      case BlockKind::APP: return 2 + n;
+      case BlockKind::SET: return 2 + 2 * static_cast<size_t>(n);
+      case BlockKind::EXISTS: return 2;
+      case BlockKind::BIG_INT: return 4;
+      case BlockKind::REAL: return 6;
       default: assert(false); return 2;
     }
   }
@@ -217,7 +215,7 @@ public:
 
   CUDA allocator_type get_allocator() const { return words.get_allocator(); }
 
-  /** \return `true` if `n` children (or intervals) fit in the header of a node. */
+  /** \return `true` if `n` children (or intervals) fit in the header of a block. */
   CUDA static constexpr bool fits_n(size_t n) { return n <= MAX_N; }
 
   /** \return `true` if the depth of `sort` is at most `MAX_SORT_DEPTH`. */
@@ -234,7 +232,7 @@ public:
   CUDA static constexpr Ref make_bool(bool b) { return Ref::boolean(b); }
   CUDA static constexpr Ref make_var(SymID x) { return Ref::var(x); }
 
-  /** `op(children...)`. If `flatten` and `op` is a built-in associative symbol, the children `op(...)` are merged into the new node. */
+  /** `op(children...)`. If `flatten` and `op` is a built-in associative symbol, the children `op(...)` are merged into the new application. */
   Ref make(SymID op, battery::span<const Ref> children, bool flatten = true) {
     assert(op.is_valid());
     bool merge = flatten && is_builtin(op) && is_associative(sig_of(op));
@@ -245,13 +243,13 @@ public:
         n += is_app_of(c, op) ? arity(c) : 1;
       }
     }
-    // `children` might be a span over `words` (e.g. the children of another node): we compute its position before the buffer is reallocated.
+    // `children` might be a span over `words` (e.g. the children of another application): we compute its position before the buffer is reallocated.
     const Ref* base = words.data();
     bool aliased = words.size() > 0 && children.data() >= base && children.data() < base + words.size();
     size_t alias_offset = aliased ? static_cast<size_t>(children.data() - base) : 0;
     ensure_capacity(words, 2 + n);
     const Ref* src = aliased ? words.data() + alias_offset : children.data();
-    Ref res = Ref::node(push_header(NodeKind::APP, static_cast<uint32_t>(n), op.id()));
+    Ref res = Ref::block(push_header(BlockKind::APP, static_cast<uint32_t>(n), op.id()));
     for(size_t i = 0; i < children.size(); ++i) {
       Ref c = src[i];
       if(merge && is_app_of(c, op)) {
@@ -288,7 +286,7 @@ public:
     size_t alias_offset = aliased ? static_cast<size_t>(bounds.data() - base) : 0;
     ensure_capacity(words, 2 + bounds.size());
     const Ref* src = aliased ? words.data() + alias_offset : bounds.data();
-    Ref res = Ref::node(push_header(NodeKind::SET, static_cast<uint32_t>(bounds.size() / 2), 0));
+    Ref res = Ref::block(push_header(BlockKind::SET, static_cast<uint32_t>(bounds.size() / 2), 0));
     for(size_t i = 0; i < bounds.size(); ++i) {
       words.push_back(src[i]);
     }
@@ -303,16 +301,16 @@ public:
   Ref make_exists(SymID x, const Sort<Alloc2>& sort) {
     assert(x.is_valid());
     ensure_capacity(words, 2);
-    return Ref::node(push_header(NodeKind::EXISTS, encode_sort(sort_type(sort, get_allocator())), x.id()));
+    return Ref::block(push_header(BlockKind::EXISTS, encode_sort(sort_type(sort, get_allocator())), x.id()));
   }
 
-  /** Any integer: in the reference if it fits, otherwise in a node. */
+  /** Any integer: immediate if it fits in the reference, otherwise in a block. */
   Ref make_int(logic_int v) {
     if(Ref::fits_inline(v)) {
       return Ref::small_int(v);
     }
     ensure_capacity(words, 4);
-    Ref res = Ref::node(push_header(NodeKind::BIG_INT, 0, 0));
+    Ref res = Ref::block(push_header(BlockKind::BIG_INT, 0, 0));
     uint64_t bits;
     std::memcpy(&bits, &v, sizeof(bits));
     push_word(static_cast<uint32_t>(bits));
@@ -322,7 +320,7 @@ public:
 
   Ref make_real(double lb, double ub) {
     ensure_capacity(words, 6);
-    Ref res = Ref::node(push_header(NodeKind::REAL, 0, 0));
+    Ref res = Ref::block(push_header(BlockKind::REAL, 0, 0));
     for(double d : {lb, ub}) {
       uint64_t bits;
       std::memcpy(&bits, &d, sizeof(bits));
@@ -332,18 +330,18 @@ public:
     return res;
   }
 
-  /** A deep copy of the term `r` of `other` (possibly this arena) into this arena. Shared nodes are copied as many times as they occur. */
+  /** A deep copy of the term `r` of `other` (possibly this arena) into this arena. Shared blocks are copied as many times as they occur. */
   template <class Alloc2>
   Ref copy_from(const FormulaArena<Alloc2>& other, Ref r) {
-    if(!r.is_node()) {
+    if(!r.is_block()) {
       return r;
     }
     switch(other.kind(r)) {
-      case NodeKind::BIG_INT: return make_int(other.int_value(r));
-      case NodeKind::REAL: return make_real(battery::get<0>(other.real(r)), battery::get<1>(other.real(r)));
-      case NodeKind::EXISTS: return make_exists(other.exists_var(r), other.exists_sort(r));
-      case NodeKind::SET:
-      case NodeKind::APP: {
+      case BlockKind::BIG_INT: return make_int(other.int_value(r));
+      case BlockKind::REAL: return make_real(battery::get<0>(other.real(r)), battery::get<1>(other.real(r)));
+      case BlockKind::EXISTS: return make_exists(other.exists_var(r), other.exists_sort(r));
+      case BlockKind::SET:
+      case BlockKind::APP: {
         // The children are read by index: `other` might be this arena, whose buffer can be reallocated by the copies.
         size_t k = other.children(r).size();
         battery::vector<Ref, allocator_type> copied(get_allocator());
@@ -352,7 +350,7 @@ public:
           copied.push_back(copy_from(other, other.child(r, i)));
         }
         battery::span<const Ref> cs(copied.data(), copied.size());
-        return other.kind(r) == NodeKind::SET ? make_set(cs) : make(other.op(r), cs, false);
+        return other.kind(r) == BlockKind::SET ? make_set(cs) : make(other.op(r), cs, false);
       }
       default: assert(false); return r;
     }
@@ -390,20 +388,20 @@ public:
 
   /* --- Reading (host and device) --- */
 
-  CUDA NodeHeader header(Ref r) const {
+  CUDA BlockHeader header(Ref r) const {
     uint32_t w0 = word(r.offset());
-    return NodeHeader{static_cast<NodeKind>(w0 & 7u), w0 >> 3, SymID::from_id(static_cast<int>(word(r.offset() + 1)))};
+    return BlockHeader{static_cast<BlockKind>(w0 & 7u), w0 >> 3, SymID::from_id(static_cast<int>(word(r.offset() + 1)))};
   }
 
-  CUDA NodeKind kind(Ref r) const { return static_cast<NodeKind>(word(r.offset()) & 7u); }
-  CUDA bool is_app(Ref r) const { return r.is_node() && kind(r) == NodeKind::APP; }
+  CUDA BlockKind kind(Ref r) const { return static_cast<BlockKind>(word(r.offset()) & 7u); }
+  CUDA bool is_app(Ref r) const { return r.is_block() && kind(r) == BlockKind::APP; }
   CUDA bool is_app_of(Ref r, SymID op) const { return is_app(r) && this->op(r) == op; }
   CUDA bool is_app_of(Ref r, Sig sig) const { return is_app_of(r, sym_of(sig)); }
-  CUDA bool is_set(Ref r) const { return r.is_node() && kind(r) == NodeKind::SET; }
-  CUDA bool is_exists(Ref r) const { return r.is_node() && kind(r) == NodeKind::EXISTS; }
-  CUDA bool is_real(Ref r) const { return r.is_node() && kind(r) == NodeKind::REAL; }
-  /** Integers in the reference or in a node. */
-  CUDA bool is_int(Ref r) const { return r.is_small_int() || (r.is_node() && kind(r) == NodeKind::BIG_INT); }
+  CUDA bool is_set(Ref r) const { return r.is_block() && kind(r) == BlockKind::SET; }
+  CUDA bool is_exists(Ref r) const { return r.is_block() && kind(r) == BlockKind::EXISTS; }
+  CUDA bool is_real(Ref r) const { return r.is_block() && kind(r) == BlockKind::REAL; }
+  /** Integers, immediate or in a block. */
+  CUDA bool is_int(Ref r) const { return r.is_small_int() || (r.is_block() && kind(r) == BlockKind::BIG_INT); }
 
   /** APP: the number of children. SET: the number of intervals. */
   CUDA uint32_t arity(Ref r) const { return word(r.offset()) >> 3; }
@@ -413,9 +411,9 @@ public:
 
   /** APP: its `n` children. SET: the `2n` bounds of its intervals. */
   CUDA battery::span<const Ref> children(Ref r) const {
-    NodeHeader h = header(r);
-    assert(h.kind == NodeKind::APP || h.kind == NodeKind::SET);
-    size_t k = h.kind == NodeKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
+    BlockHeader h = header(r);
+    assert(h.kind == BlockKind::APP || h.kind == BlockKind::SET);
+    size_t k = h.kind == BlockKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
     return battery::span<const Ref>(words.data() + r.offset() + 2, k);
   }
 
@@ -446,18 +444,18 @@ public:
     return battery::make_tuple(d[0], d[1]);
   }
 
-  /** The number of bytes of the nodes (the roots are not included). */
+  /** The number of bytes of the blocks (the roots are not included). */
   CUDA size_t bytes() const { return words.size() * sizeof(Ref); }
   CUDA size_t capacity_bytes() const { return words.capacity() * sizeof(Ref); }
   CUDA size_t roots_bytes() const { return roots_.size() * sizeof(Ref); }
 
-  /* --- In-place edits (pre: the node is not shared) --- */
+  /* --- In-place edits (pre: the block is not shared) --- */
 
-  /** Overwrite the children of an APP node (or the bounds of a SET node); a child can be replaced by any `Ref`. */
+  /** Overwrite the children of an application (or the bounds of a set); a child can be replaced by any `Ref`. */
   CUDA battery::span<Ref> children_mut(Ref r) {
-    NodeHeader h = header(r);
-    assert(h.kind == NodeKind::APP || h.kind == NodeKind::SET);
-    size_t k = h.kind == NodeKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
+    BlockHeader h = header(r);
+    assert(h.kind == BlockKind::APP || h.kind == BlockKind::SET);
+    size_t k = h.kind == BlockKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
     return battery::span<Ref>(words.data() + r.offset() + 2, k);
   }
 
@@ -479,29 +477,29 @@ public:
     roots_.shrink_to_fit();
   }
 
-  /** Keep only the nodes reachable from the roots, renumber them, and update the roots.
-   * A node shared by several parents stays shared. Every `Ref` held outside the roots is invalidated.
-   * The reachable nodes are copied into a new buffer (Cheney's algorithm), each copied node leaving a forwarding marker in the old buffer. */
+  /** Keep only the blocks reachable from the roots, move them, and update the roots.
+   * A block shared by several parents stays shared. Every `Ref` held outside the roots is invalidated.
+   * The reachable blocks are copied into a new buffer (Cheney's algorithm), each copied block leaving a forwarding marker in the old buffer. */
   void compact() {
     battery::vector<Ref, allocator_type> to(get_allocator());
     auto forward = [&](Ref r) -> Ref {
-      if(!r.is_node()) {
+      if(!r.is_block()) {
         return r;
       }
       size_t o = r.offset();
       uint32_t w0 = words[o].raw();
-      if(static_cast<NodeKind>(w0 & 7u) == NodeKind::FORWARDED) {
-        return Ref::node(words[o + 1].raw());
+      if(static_cast<BlockKind>(w0 & 7u) == BlockKind::FORWARDED) {
+        return Ref::block(words[o + 1].raw());
       }
-      size_t size = size_of(static_cast<NodeKind>(w0 & 7u), w0 >> 3);
+      size_t size = size_of(static_cast<BlockKind>(w0 & 7u), w0 >> 3);
       ensure_capacity(to, size);
       uint32_t new_offset = static_cast<uint32_t>(to.size());
       for(size_t i = 0; i < size; ++i) {
         to.push_back(words[o + i]);
       }
-      words[o] = Ref::from_bits(static_cast<uint32_t>(NodeKind::FORWARDED));
+      words[o] = Ref::from_bits(static_cast<uint32_t>(BlockKind::FORWARDED));
       words[o + 1] = Ref::from_bits(new_offset);
-      return Ref::node(new_offset);
+      return Ref::block(new_offset);
     };
     for(size_t i = 0; i < roots_.size(); ++i) {
       roots_[i] = forward(roots_[i]);
@@ -509,10 +507,10 @@ public:
     size_t scan = 0;
     while(scan < to.size()) {
       uint32_t w0 = to[scan].raw();
-      NodeKind k = static_cast<NodeKind>(w0 & 7u);
+      BlockKind k = static_cast<BlockKind>(w0 & 7u);
       uint32_t n = w0 >> 3;
-      if(k == NodeKind::APP || k == NodeKind::SET) {
-        size_t num_children = k == NodeKind::SET ? 2 * static_cast<size_t>(n) : n;
+      if(k == BlockKind::APP || k == BlockKind::SET) {
+        size_t num_children = k == BlockKind::SET ? 2 * static_cast<size_t>(n) : n;
         for(size_t j = 0; j < num_children; ++j) {
           Ref f = forward(to[scan + 2 + j]);
           to[scan + 2 + j] = f;
@@ -531,18 +529,18 @@ public:
     if(a.tag() != b.tag()) {
       return false;
     }
-    if(!a.is_node()) {
+    if(!a.is_block()) {
       return a == b;
     }
-    NodeHeader ha = header(a);
-    NodeHeader hb = other.header(b);
+    BlockHeader ha = header(a);
+    BlockHeader hb = other.header(b);
     if(ha.kind != hb.kind || ha.n != hb.n) {
       return false;
     }
     switch(ha.kind) {
-      case NodeKind::APP:
-      case NodeKind::SET: {
-        if(ha.kind == NodeKind::APP && ha.sym != hb.sym) {
+      case BlockKind::APP:
+      case BlockKind::SET: {
+        if(ha.kind == BlockKind::APP && ha.sym != hb.sym) {
           return false;
         }
         auto ca = children(a);
@@ -554,9 +552,9 @@ public:
         }
         return true;
       }
-      case NodeKind::EXISTS: return ha.sym == hb.sym;
-      case NodeKind::BIG_INT: return int_value(a) == other.int_value(b);
-      case NodeKind::REAL: return real(a) == other.real(b);
+      case BlockKind::EXISTS: return ha.sym == hb.sym;
+      case BlockKind::BIG_INT: return int_value(a) == other.int_value(b);
+      case BlockKind::REAL: return real(a) == other.real(b);
       default: assert(false); return false;
     }
   }
@@ -572,17 +570,17 @@ public:
       case Ref::BOOL: printf("%s", r.boolean() ? "true" : "false"); return;
       case Ref::INT: printf("%lld", r.small_int_value()); return;
       case Ref::VAR: r.var().print(); return;
-      case Ref::NODE: break;
+      case Ref::BLOCK: break;
     }
     switch(kind(r)) {
-      case NodeKind::BIG_INT: printf("%lld", int_value(r)); break;
-      case NodeKind::REAL: {
+      case BlockKind::BIG_INT: printf("%lld", int_value(r)); break;
+      case BlockKind::REAL: {
         auto [lb, ub] = real(r);
         if(lb == ub) { printf("%.50lf", lb); }
         else { printf("[%.50lf..%.50lf]", lb, ub); }
         break;
       }
-      case NodeKind::SET: {
+      case BlockKind::SET: {
         auto bounds = children(r);
         printf("{");
         for(size_t i = 0; i < bounds.size(); i += 2) {
@@ -603,14 +601,14 @@ public:
         printf("}");
         break;
       }
-      case NodeKind::EXISTS: {
+      case BlockKind::EXISTS: {
         printf("var ");
         exists_var(r).print();
         printf(":");
         exists_sort(r).print();
         break;
       }
-      case NodeKind::APP: print_app(r, top_level); break;
+      case BlockKind::APP: print_app(r, top_level); break;
       default: assert(false); break;
     }
   }
@@ -746,14 +744,14 @@ public:
       case Ref::BOOL: return B;
       case Ref::INT: return Z;
       case Ref::VAR: return LV;
-      case Ref::NODE: break;
+      case Ref::BLOCK: break;
     }
     switch(arena_.kind(ref_)) {
-      case NodeKind::APP: return Seq;
-      case NodeKind::SET: return S;
-      case NodeKind::EXISTS: return E;
-      case NodeKind::BIG_INT: return Z;
-      case NodeKind::REAL: return R;
+      case BlockKind::APP: return Seq;
+      case BlockKind::SET: return S;
+      case BlockKind::EXISTS: return E;
+      case BlockKind::BIG_INT: return Z;
+      case BlockKind::REAL: return R;
       default: assert(false); return B;
     }
   }

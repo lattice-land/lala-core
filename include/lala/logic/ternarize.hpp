@@ -60,7 +60,7 @@ bool is_extended_ternary_form(const F& f) {
 namespace impl {
 
 /** The ternarization of the formula held by a `FormulaArena` (see `ternarize`).
- * The new nodes are added to the arena, and `create` replaces the roots: the existentials, then the constraints.
+ * The new terms are added to the arena, and `create` replaces the roots: the existentials, then the constraints.
  * The existentials and the constraints already in extended ternary form keep their reference. */
 template <class Alloc, class Env>
 class Ternarizer
@@ -473,7 +473,7 @@ public:
  * 2. `x = (y <op> z)` where `<op>` is a binary integer operator, either arithmetic or a comparison (`ZEQ`, `ZLEQ`).
  * This ternary form is used by the lala-pc/PIR solver.
  * In this form, Booleans are integers in {0,1}: `BOOL2INT` is erased and `INT2BOOL(x)` becomes `x != 0`.
- * The roots are replaced by the existentials and the constraints of the ternary form, whose new nodes are written in the same arena.
+ * The roots are replaced by the existentials and the constraints of the ternary form, whose new terms are written in the same arena.
  * The temporary variables are anonymous (`SymID::fresh`), and each constant `k` is a variable `__CONSTANT_<k>` (`constants` are introduced first).
  */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
