@@ -62,11 +62,11 @@ namespace {
         Ref lhs = a.child(r, 0);
         Ref rhs = a.child(r, 1);
         if(lhs.is_var() && !env.contains(lhs.var())) {
-          auto v = ground_eval(T(a, rhs), env);
+          auto v = ground_eval(a, rhs, env);
           if(v.has_value()) { env[lhs.var()] = *v; changed = true; }
         }
         else if(lhs.is_var() && a.is_app_of(rhs, sig::ZADD) && a.arity(rhs) == 2 && a.child(rhs, 0).is_var() && !env.contains(a.child(rhs, 0).var())) {
-          auto z = ground_eval(T(a, a.child(rhs, 1)), env);
+          auto z = ground_eval(a, a.child(rhs, 1), env);
           if(z.has_value()) { env[a.child(rhs, 0).var()] = env[lhs.var()] - *z; changed = true; }
         }
       }
@@ -87,7 +87,7 @@ namespace {
       for(size_t j = 0; j < unknown.size(); ++j) { env[unknown[j]] = (bits >> j) & 1; }
       bool all = true;
       for(size_t i = 0; i < roots.size() && all; ++i) {
-        auto v = ground_eval(T(a, roots[i]), env);
+        auto v = ground_eval(a, roots[i], env);
         if(!v.has_value()) { return {}; }
         all = *v != 0;
       }
@@ -119,7 +119,7 @@ TEST(Ternarize, TemporariesAreAnonymous) {
   }
   EXPECT_GE(anonymous, 2); // At least `z * w` and one partial sum.
   for(Ref r : a.roots()) {
-    EXPECT_TRUE(is_extended_ternary_form(T(a, r)));
+    EXPECT_TRUE(is_extended_ternary_form(a, r));
   }
 }
 
@@ -166,13 +166,13 @@ TEST(Ternarize, SameMeaning) {
     Arena a;
     ternarize_into(a, with_decls(body), {0, 1, 2});
     for(const auto& sigma : assignments) {
-      auto expected = ground_eval(body, sigma);
+      auto expected = ground_eval(ta, body, sigma);
       if(!expected.has_value()) { continue; }
       auto actual = ternary_form_holds(a, sigma);
       if(!actual.has_value()) { continue; }
       ++checked;
       if(*actual != (*expected != 0)) {
-        printf("Formula: "); body.print(); printf("\nTernary form: "); a.print(); printf("\nAssignment:");
+        printf("Formula: "); ta.print(body, true); printf("\nTernary form: "); a.print(); printf("\nAssignment:");
         for(const auto& [k, v] : sigma) { printf(" %s=%lld", k.to_string().c_str(), v); }
         printf("\n");
       }
@@ -191,14 +191,14 @@ TEST(Ternarize, Form) {
     Arena a;
     ternarize_into(a, with_decls(gen.bool_term(3)), {0, 1, 2});
     for(Ref r : a.roots()) {
-      T c(a, r);
-      bool allowed = is_extended_ternary_form(c) || (c.is(T::Seq) && !c.is_builtin()) || c.is(T::B)
-        || (c.is(T::Seq) && (c.op() == sig::MINIMIZE || c.op() == sig::MAXIMIZE || c.op() == sig::IN))
-        || num_vars(c) == 0
-        || (c.is_binary() && c.op() == sig::ZEQ && c.seq(0).is_variable() && c.seq(1).is_binary() && c.seq(1).op() == sig::IN);
+      Ref c = r;
+      bool allowed = is_extended_ternary_form(a, c) || (a.is_app(c) && !a.is_builtin(c)) || c.is_bool()
+        || (a.is_app(c) && (a.op(c) == sig::MINIMIZE || a.op(c) == sig::MAXIMIZE || a.op(c) == sig::IN))
+        || num_vars(a, c) == 0
+        || (a.is_binary(c) && a.op(c) == sig::ZEQ && a.child(c, 0).is_var() && a.is_binary(a.child(c, 1)) && a.op(a.child(c, 1)) == sig::IN);
       if(!allowed) {
         ::testing::internal::CaptureStdout();
-        c.print();
+        a.print(c, true);
         ADD_FAILURE() << "Not in ternary form: " << ::testing::internal::GetCapturedStdout();
       }
     }
@@ -245,9 +245,9 @@ TEST(Ternarize, Shapes) {
   ASSERT_EQ(temporaries, 1);
   bool has_def = false, has_bound = false;
   for(size_t i = 0; i < a.roots().size(); ++i) {
-    T c(a, a.roots()[i]);
-    has_def |= same_term(c, T(a, a.make(sig::ZEQ, {Ref::var(*t), a.make(sig::ZADD, {x, y})})));
-    has_bound |= same_term(c, T(a, a.make(sig::ZLEQ, {Ref::var(*t), a.make_int(5)})));
+    Ref c = a.roots()[i];
+    has_def |= a.equal(c, a.make(sig::ZEQ, {Ref::var(*t), a.make(sig::ZADD, {x, y})}));
+    has_bound |= a.equal(c, a.make(sig::ZLEQ, {Ref::var(*t), a.make_int(5)}));
   }
   EXPECT_TRUE(has_def);
   EXPECT_TRUE(has_bound);
@@ -265,7 +265,7 @@ TEST(Ternarize, NestedEqualityIsReified) {
     Arena a;
     ternarize_into(a, with_decls(body));
     for(const auto& sigma : assignments) {
-      auto expected = ground_eval(body, sigma);
+      auto expected = ground_eval(ta, body, sigma);
       auto actual = ternary_form_holds(a, sigma);
       ASSERT_TRUE(expected.has_value() && actual.has_value());
       EXPECT_EQ(*actual, *expected != 0);
@@ -284,9 +284,9 @@ TEST(Ternarize, FalseAtToplevelIsKept) {
     for(size_t i = 0; i < a.roots().size(); ++i) {
       has_false |= a.roots()[i] == Ref::boolean(false);
     }
-    EXPECT_EQ(has_false, body.is_false());
+    EXPECT_EQ(has_false, ta.is_false(body));
     for(const auto& sigma : assignments) {
-      auto expected = ground_eval(f, sigma);
+      auto expected = ground_eval(ta, f, sigma);
       auto actual = ternary_form_holds(a, sigma);
       ASSERT_TRUE(expected.has_value() && actual.has_value());
       EXPECT_EQ(*actual, *expected != 0);
@@ -303,7 +303,7 @@ TEST(Ternarize, NestedModuloIsTheRemainder) {
     Arena a;
     ternarize_into(a, with_decls(body));
     for(const auto& sigma : assignments) {
-      auto expected = ground_eval(body, sigma);
+      auto expected = ground_eval(ta, body, sigma);
       auto actual = ternary_form_holds(a, sigma);
       if(!expected.has_value() || !actual.has_value()) { continue; }
       EXPECT_EQ(*actual, *expected != 0) << string_of_sig(mod);

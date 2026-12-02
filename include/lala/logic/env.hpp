@@ -305,17 +305,18 @@ public:
   }
 };
 
-/** Given a formula `f` and an environment, return the first variable occurring in `f` or `{}` if `f` has no variable in `env`. */
-template <class F, class Env>
-CUDA NI std::optional<std::reference_wrapper<const typename Env::variable_type>> var_in(const F& f, const Env& env) {
-  const auto& g = var_in(f);
-  switch(g.index()) {
-    case F::E:
-      return env.variable_of(battery::get<0>(g.exists()));
-    case F::LV:
-      return env.variable_of(g.lv());
+/** Given a formula `f` of `arena` and an environment, return the first variable occurring in `f` or `{}` if `f` has no variable in `env`. */
+template <class Alloc, class Env>
+CUDA NI std::optional<std::reference_wrapper<const typename Env::variable_type>> var_in(const FormulaArena<Alloc>& arena, Ref f, const Env& env) {
+  Ref g = var_in(arena, f);
+  switch(g.kind()) {
+    case TermKind::EXISTS:
+      return env.variable_of(arena.exists_var(g));
+    case TermKind::VAR:
+      return env.variable_of(g.var());
+    default:
+      return {};
   }
-  return {};
 }
 }
 

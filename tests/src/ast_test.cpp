@@ -28,12 +28,12 @@ TEST(VarTest, MakeVar) {
 
 TEST(AST, NumVars) {
   auto var_x = SymID("x");
-  T f1 = term(make_v_op_z(test_arena(), var_x, sig::ZLEQ, 1));
-  T f2 = term(make_v_op_z(test_arena(), var_x, sig::ZLEQ, 0));
+  T f1 = make_v_op_z(ta, var_x, sig::ZLEQ, 1);
+  T f2 = make_v_op_z(ta, var_x, sig::ZLEQ, 0);
   T f3 = binary(f1, sig::AND, f2);
-  EXPECT_EQ(num_vars(f1), 1);
-  EXPECT_EQ(num_vars(f2), 1);
-  EXPECT_EQ(num_vars(f3), 2);
+  EXPECT_EQ(num_vars(ta, f1), 1);
+  EXPECT_EQ(num_vars(ta, f2), 1);
+  EXPECT_EQ(num_vars(ta, f3), 2);
 }
 
 TEST(AST, MakeFlattensNestedSameSig) {
@@ -44,24 +44,24 @@ TEST(AST, MakeFlattensNestedSameSig) {
   T f3 = binary(x, sig::ZGEQ, z(0));
   // Nested conjunctions of an associative symbol are merged.
   T f = binary(f1, sig::AND, binary(f2, sig::AND, f3));
-  ASSERT_TRUE(f.is(T::Seq));
-  EXPECT_EQ(f.op(), sig::AND);
-  ASSERT_EQ(f.arity(), 3);
-  EXPECT_TRUE(same_term(f.seq(0), f1));
-  EXPECT_TRUE(same_term(f.seq(1), f2));
-  EXPECT_TRUE(same_term(f.seq(2), f3));
+  ASSERT_TRUE(ta.is_app(f));
+  EXPECT_EQ(ta.op(f), sig::AND);
+  ASSERT_EQ(ta.arity(f), 3);
+  EXPECT_TRUE(same_term(ta.child(f, 0), f1));
+  EXPECT_TRUE(same_term(ta.child(f, 1), f2));
+  EXPECT_TRUE(same_term(ta.child(f, 2), f3));
   // Unless flattening is disabled.
   T g = binary(f1, sig::AND, binary(f2, sig::AND, f3), false);
-  ASSERT_EQ(g.arity(), 2);
-  EXPECT_EQ(g.seq(1).op(), sig::AND);
+  ASSERT_EQ(ta.arity(g), 2);
+  EXPECT_EQ(ta.op(ta.child(g, 1)), sig::AND);
   // A different symbol is not merged.
   T h = binary(f1, sig::AND, binary(f2, sig::OR, f3));
-  ASSERT_EQ(h.arity(), 2);
-  EXPECT_EQ(h.seq(1).op(), sig::OR);
+  ASSERT_EQ(ta.arity(h), 2);
+  EXPECT_EQ(ta.op(ta.child(h, 1)), sig::OR);
   // A non-associative symbol is never merged.
   T k = binary(binary(x, sig::ZSUB, y), sig::ZSUB, y);
-  ASSERT_EQ(k.arity(), 2);
-  EXPECT_TRUE(k.seq(0).is(T::Seq));
+  ASSERT_EQ(ta.arity(k), 2);
+  EXPECT_TRUE(ta.is_app(ta.child(k, 0)));
 }
 
 TEST(AST, EqualityIsStructural) {

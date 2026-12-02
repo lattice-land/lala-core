@@ -230,22 +230,21 @@ TEST(ArenaAlgorithms, SameMeaning) {
   for(int i = 0; i < 300; ++i) {
     T f = gen.bool_term(4);
     Arena a;
-    Ref r = copy_into(f, a);
-    T tf(a, r);
+    Ref r = a.copy_from(ta, f);
     Ref e = eval(a, r);
-    EXPECT_TRUE(same_meaning(tf, T(a, e), assignments)) << "eval";
+    EXPECT_TRUE(same_meaning(a, r, e, assignments)) << "eval";
     battery::vector<Ref> extra;
     Ref n = normalize(a, r, extra);
-    EXPECT_TRUE(same_meaning(tf, T(a, n), assignments)) << "normalize";
+    EXPECT_TRUE(same_meaning(a, r, n, assignments)) << "normalize";
     auto neg = negate(a, r);
     if(neg.has_value()) {
-      EXPECT_TRUE(same_meaning(T(a, a.make(sig::NOT, {r})), T(a, *neg), assignments)) << "negate";
+      EXPECT_TRUE(same_meaning(a, a.make(sig::NOT, {r}), *neg, assignments)) << "negate";
     }
-    EXPECT_TRUE(same_meaning(tf, T(a, decompose_in_constraint(a, r)), assignments)) << "decompose_in";
-    EXPECT_TRUE(same_meaning(tf, T(a, decompose_arith_neq_constraint(a, r)), assignments)) << "decompose_neq";
+    EXPECT_TRUE(same_meaning(a, r, decompose_in_constraint(a, r), assignments)) << "decompose_in";
+    EXPECT_TRUE(same_meaning(a, r, decompose_arith_neq_constraint(a, r), assignments)) << "decompose_neq";
     // The integer terms keep their value.
     T g = gen.int_term(3);
-    Ref rg = copy_into(g, a);
-    EXPECT_TRUE(same_meaning(T(a, rg), T(a, eval(a, rg)), assignments, false)) << "eval of an integer term";
+    Ref rg = a.copy_from(ta, g);
+    EXPECT_TRUE(same_meaning(a, rg, eval(a, rg), assignments, false)) << "eval of an integer term";
   }
 }

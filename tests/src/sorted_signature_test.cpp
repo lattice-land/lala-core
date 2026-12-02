@@ -25,14 +25,14 @@ namespace {
   }
 
   void expect_sort(const T& f, S::Tag tag) {
-    auto s = f.sort();
+    auto s = ta.sort(f);
     ASSERT_TRUE(s.has_value());
     EXPECT_EQ(s->tag, tag);
   }
 
   void expect_wellformed(const T& f) {
     WFDiagnostic<standard_allocator> diag;
-    bool res = is_wellformed(with_decls(f), VarEnv<standard_allocator>(), diag);
+    bool res = is_wellformed(ta, with_decls(f), VarEnv<standard_allocator>(), diag);
     if(!res) { diag.print(); }
     EXPECT_TRUE(res);
     // The formula held by an arena: the conjunction of its roots.
@@ -41,11 +41,16 @@ namespace {
     EXPECT_TRUE(is_wellformed(arena));
   }
 
-  /** The diagnostic of the ill-formed formula `g` (a formula, or an arena): its message, and the printed subformula. */
+  /** The diagnostic of the ill-formed formula `g` (a term of `test_arena()`, or an arena): its message, and the printed subformula. */
   template <class G>
   std::pair<std::string, std::string> diagnostic_of(const G& g, const VarEnv<standard_allocator>& env = VarEnv<standard_allocator>()) {
     WFDiagnostic<standard_allocator> diag;
-    EXPECT_FALSE(is_wellformed(g, env, diag));
+    if constexpr(std::is_same_v<G, T>) {
+      EXPECT_FALSE(is_wellformed(ta, g, env, diag));
+    }
+    else {
+      EXPECT_FALSE(is_wellformed(g, env, diag));
+    }
     ::testing::internal::CaptureStdout();
     diag.print();
     return {diag.message, ::testing::internal::GetCapturedStdout()};
@@ -64,16 +69,16 @@ namespace {
 
   /** `f` simplified by `eval`. */
   T evaluated(const T& f) {
-    return term(eval(test_arena(), f.ref()));
+    return eval(ta, f);
   }
 
   /** The negation of `f`, if any. */
   std::optional<T> negated(const T& f) {
-    auto n = negate(test_arena(), f.ref());
+    auto n = negate(test_arena(), f);
     if(!n.has_value()) {
       return {};
     }
-    return term(*n);
+    return *n;
   }
 }
 
@@ -94,16 +99,16 @@ TEST(SortedSignature, SortFromSymbol) {
 }
 
 TEST(SortedSignature, SortFromArguments) {
-  auto u = binary(set_z(1, 1), sig::UNION, set_z(2, 2)).sort();
+  auto u = ta.sort(binary(set_z(1, 1), sig::UNION, set_z(2, 2)));
   ASSERT_TRUE(u.has_value());
   EXPECT_TRUE(*u == S(S::Set, S(S::Int)));
-  EXPECT_FALSE(binary(var("s"), sig::UNION, var("t")).sort().has_value());
+  EXPECT_FALSE(ta.sort(binary(var("s"), sig::UNION, var("t"))).has_value());
   expect_sort(app(sig::ITE, {var("c"), z(1), var("x")}), S::Int);
 }
 
 TEST(SortedSignature, SortUnchanged) {
-  EXPECT_FALSE(var("x").sort().has_value());
-  EXPECT_FALSE(app("search", {}).sort().has_value());
+  EXPECT_FALSE(ta.sort(var("x")).has_value());
+  EXPECT_FALSE(ta.sort(app("search", {})).has_value());
   expect_sort(exists("x", S::Real), S::Real); // the sort of the quantified variable.
   expect_sort(z(1), S::Int);
   expect_sort(real(1.5), S::Real);
@@ -121,13 +126,13 @@ TEST(SortedSignature, EvalConversions) {
 TEST(SortedSignature, Negation) {
   auto f = negated(binary(var("x"), sig::ZLEQ, var("y")));
   ASSERT_TRUE(f.has_value());
-  EXPECT_EQ(f->op(), sig::ZGT);
+  EXPECT_EQ(ta.op((*f)), sig::ZGT);
   auto g = negated(binary(var("a"), sig::REQ, var("r")));
   ASSERT_TRUE(g.has_value());
-  EXPECT_EQ(g->op(), sig::RNEQ);
+  EXPECT_EQ(ta.op((*g)), sig::RNEQ);
   auto h = negated(binary(var("s"), sig::LT, var("t")));
   ASSERT_TRUE(h.has_value());
-  EXPECT_EQ(h->op(), sig::GEQ);
+  EXPECT_EQ(ta.op((*h)), sig::GEQ);
 }
 
 namespace {
@@ -137,12 +142,12 @@ namespace {
     set_roots(t, conj({exists("a", S::Bool), exists("b", S::Bool), f}));
     ternarize(t);
     for(Ref r : t.roots()) {
-      EXPECT_FALSE(num_vars(T(t, r)) > 1) << "reified constraint in the ternary form";
+      EXPECT_FALSE(num_vars(t, r) > 1) << "reified constraint in the ternary form";
     }
     for(const auto& e : expected) {
       bool found = false;
       for(Ref r : t.roots()) {
-        found |= same_term(T(t, r), e);
+        found |= t.equal(r, ta, e);
       }
       EXPECT_TRUE(found);
     }
@@ -164,7 +169,7 @@ TEST(SortedSignature, TernarizeBooleanToplevel) {
   ternarize(t);
   bool reified = false;
   for(Ref r : t.roots()) {
-    reified |= num_vars(T(t, r)) > 1;
+    reified |= num_vars(t, r) > 1;
   }
   EXPECT_TRUE(reified);
 }
@@ -178,30 +183,30 @@ TEST(SortedSignature, EqualityOfSort) {
   EXPECT_EQ(eq_of_result(sig::RADD), sig::REQ);
   EXPECT_EQ(eq_of_result(sig::ZLEQ), sig::EQUIV);
   EXPECT_EQ(eq_of_result(sig::UNION), sig::EQ); // the result sort depends on the arguments.
-  EXPECT_EQ(eq_of_value(z(1)), sig::ZEQ);
-  EXPECT_EQ(eq_of_value(real(1.5)), sig::REQ);
-  EXPECT_EQ(eq_of_value(boolean(true)), sig::EQUIV);
-  EXPECT_EQ(eq_of_value(set_z(1, 2)), sig::EQ);
-  EXPECT_EQ(eq_of_decl(exists("b", S::Bool)), sig::EQUIV);
-  EXPECT_EQ(eq_of_decl(binary(exists("x", S::Int), sig::AND, var("x"))), sig::ZEQ);
-  EXPECT_EQ(eq_of_decl(var("x")), sig::EQ);
+  EXPECT_EQ(eq_of_value(ta, z(1)), sig::ZEQ);
+  EXPECT_EQ(eq_of_value(ta, real(1.5)), sig::REQ);
+  EXPECT_EQ(eq_of_value(ta, boolean(true)), sig::EQUIV);
+  EXPECT_EQ(eq_of_value(ta, set_z(1, 2)), sig::EQ);
+  EXPECT_EQ(eq_of_decl(ta, exists("b", S::Bool)), sig::EQUIV);
+  EXPECT_EQ(eq_of_decl(ta, binary(exists("x", S::Int), sig::AND, var("x"))), sig::ZEQ);
+  EXPECT_EQ(eq_of_decl(ta, var("x")), sig::EQ);
 }
 
 TEST(SortedSignature, InstantiateOp) {
   // Constants.
-  EXPECT_EQ(instantiate_op(sig::GEQ, z(1)), sig::ZGEQ);
-  EXPECT_EQ(instantiate_op(sig::LT, real(1.5)), sig::RLT);
-  EXPECT_EQ(instantiate_op(sig::EQ, boolean(true)), sig::ZEQ);
+  EXPECT_EQ(instantiate_op(ta, sig::GEQ, z(1)), sig::ZGEQ);
+  EXPECT_EQ(instantiate_op(ta, sig::LT, real(1.5)), sig::RLT);
+  EXPECT_EQ(instantiate_op(ta, sig::EQ, boolean(true)), sig::ZEQ);
   // Sets keep the polymorphic comparison (lexicographic order).
-  EXPECT_EQ(instantiate_op(sig::LEQ, set_z(1, 2)), sig::LEQ);
-  EXPECT_EQ(instantiate_op(sig::EQ, set_z(1, 2)), sig::EQ);
-  EXPECT_EQ(instantiate_op(sig::GEQ, binary(set_z(1, 1), sig::UNION, set_z(2, 2))), sig::GEQ);
+  EXPECT_EQ(instantiate_op(ta, sig::LEQ, set_z(1, 2)), sig::LEQ);
+  EXPECT_EQ(instantiate_op(ta, sig::EQ, set_z(1, 2)), sig::EQ);
+  EXPECT_EQ(instantiate_op(ta, sig::GEQ, binary(set_z(1, 1), sig::UNION, set_z(2, 2))), sig::GEQ);
   // The sort of an application comes from its head symbol.
-  EXPECT_EQ(instantiate_op(sig::NEQ, binary(var("x"), sig::ZADD, var("y"))), sig::ZNEQ);
-  EXPECT_EQ(instantiate_op(sig::GT, binary(var("a"), sig::RADD, var("r"))), sig::RGT);
-  EXPECT_EQ(instantiate_op(sig::LEQ, unary(sig::INT2REAL, var("x"))), sig::RLEQ);
+  EXPECT_EQ(instantiate_op(ta, sig::NEQ, binary(var("x"), sig::ZADD, var("y"))), sig::ZNEQ);
+  EXPECT_EQ(instantiate_op(ta, sig::GT, binary(var("a"), sig::RADD, var("r"))), sig::RGT);
+  EXPECT_EQ(instantiate_op(ta, sig::LEQ, unary(sig::INT2REAL, var("x"))), sig::RLEQ);
   // Without an environment, the sort of a variable is unknown: integers by default.
-  EXPECT_EQ(instantiate_op(sig::EQ, var("x")), sig::ZEQ);
+  EXPECT_EQ(instantiate_op(ta, sig::EQ, var("x")), sig::ZEQ);
 }
 
 TEST(SortedSignature, WellFormed) {
@@ -245,12 +250,12 @@ TEST(SortedSignature, IllFormed) {
   expect_illformed(unary(sig::BOOL2INT, var("b")), "`and` expects an argument of sort Bool");
   {
     WFDiagnostic<standard_allocator> d;
-    EXPECT_FALSE(is_wellformed(unary(sig::BOOL2INT, boolean(true)), VarEnv<standard_allocator>(), d));
+    EXPECT_FALSE(is_wellformed(ta, unary(sig::BOOL2INT, boolean(true)), VarEnv<standard_allocator>(), d));
     EXPECT_NE(d.message.find("A formula must have the sort Bool, but this term has sort Int (use `int2bool`"), std::string::npos) << "message: " << d.message;
-    EXPECT_FALSE(is_wellformed(binary(exists("x", S::Int), sig::AND, var("x"))));
-    EXPECT_FALSE(is_wellformed(z(1)));
-    EXPECT_FALSE(is_wellformed(real(1.5)));
-    EXPECT_TRUE(is_wellformed(boolean(true)));
+    EXPECT_FALSE(is_wellformed(ta, binary(exists("x", S::Int), sig::AND, var("x"))));
+    EXPECT_FALSE(is_wellformed(ta, z(1)));
+    EXPECT_FALSE(is_wellformed(ta, real(1.5)));
+    EXPECT_TRUE(is_wellformed(ta, boolean(true)));
   }
   expect_illformed(unary(sig::BOOL2INT, boolean(true)), "A formula must have the sort Bool, but this term has sort Int (use `int2bool`", VarEnv<standard_allocator>(), false);
   // Among several conjuncts (or roots), an integer term is reported as an argument of the toplevel conjunction.
@@ -263,18 +268,18 @@ TEST(SortedSignature, IllFormed) {
 TEST(SortedSignature, Environment) {
   VarEnv<standard_allocator> env;
   env.extends_vars(0, SymID("x"), S(S::Int));
-  EXPECT_TRUE(is_wellformed(binary(var("x"), sig::ZLEQ, z(1)), env));
-  EXPECT_FALSE(is_wellformed(binary(var("x"), sig::RLEQ, real(1.0)), env));
+  EXPECT_TRUE(is_wellformed(ta, binary(var("x"), sig::ZLEQ, z(1)), env));
+  EXPECT_FALSE(is_wellformed(ta, binary(var("x"), sig::RLEQ, real(1.0)), env));
   // A declaration conflicting with the environment.
-  EXPECT_FALSE(is_wellformed(exists("x", S::Bool), env));
+  EXPECT_FALSE(is_wellformed(ta, exists("x", S::Bool), env));
   expect_illformed(exists("x", S::Bool), "declared", env, false);
   expect_illformed(binary(var("x"), sig::RLEQ, real(1.0)), "", env, false);
   on(unary(sig::INT2REAL, var("x")), [&](const auto& g) {
-    auto s = sort_of_term(g, env);
+    auto s = sort_of_term(ta, g, env);
     ASSERT_TRUE(s.has_value());
     EXPECT_TRUE(s->is_real());
   });
   on(binary(var("x"), sig::RADD, var("x")), [&](const auto& g) {
-    EXPECT_FALSE(sort_of_term(g, env).has_value());
+    EXPECT_FALSE(sort_of_term(ta, g, env).has_value());
   });
 }

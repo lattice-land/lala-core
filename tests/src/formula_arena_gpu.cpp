@@ -10,26 +10,28 @@ using namespace lala;
 using namespace battery;
 
 using Arena = FormulaArena<managed_allocator>;
-using T = Term<managed_allocator>;
 
 /** The sum of the integer constants of `t` and the number of variable occurrences. */
-__device__ void visit(const T& t, long long& sum, int& vars) {
-  if(t.is(T::Z)) {
-    sum += t.z();
-  }
-  else if(t.is(T::LV)) {
-    ++vars;
-  }
-  else if(t.is(T::Seq)) {
-    for(size_t i = 0; i < t.arity(); ++i) {
-      visit(t.seq(i), sum, vars);
+__device__ void visit(const Arena& a, Ref t, long long& sum, int& vars) {
+  switch(t.kind()) {
+    case TermKind::INT:
+    case TermKind::BIG_INT: sum += a.int_value(t); break;
+    case TermKind::VAR: ++vars; break;
+    case TermKind::APP: {
+      for(Ref c : a.children(t)) {
+        visit(a, c, sum, vars);
+      }
+      break;
     }
-  }
-  else if(t.is(T::S)) {
-    for(size_t i = 0; i < t.s().size(); ++i) {
-      visit(battery::get<0>(t.s()[i]), sum, vars);
-      visit(battery::get<1>(t.s()[i]), sum, vars);
+    case TermKind::SET: {
+      SetIntervals itvs = a.set_intervals(t);
+      for(size_t i = 0; i < itvs.size(); ++i) {
+        visit(a, battery::get<0>(itvs[i]), sum, vars);
+        visit(a, battery::get<1>(itvs[i]), sum, vars);
+      }
+      break;
     }
+    default: break;
   }
 }
 
@@ -40,9 +42,8 @@ __global__ void read_kernel(const Arena* arena, long long* sum, int* vars, int* 
   *comparisons = 0;
   auto roots = arena->roots();
   for(size_t i = 0; i < roots.size(); ++i) {
-    T t(*arena, roots[i]);
-    *binaries += t.is_binary();
-    visit(t, *sum, *vars);
+    *binaries += arena->is_binary(roots[i]);
+    visit(*arena, roots[i], *sum, *vars);
     // The kind is read from the reference, and the built-in symbols are usable on the device.
     if(roots[i].kind() == TermKind::APP && (arena->op(roots[i]) == sig::ZLEQ || arena->op(roots[i]) == sig::ZGEQ)) {
       ++*comparisons;

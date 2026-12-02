@@ -63,8 +63,8 @@ TEST(SymID, FormulasAndEnvironments) {
 
   VarEnv<standard_allocator> env;
   AVar v = env.extends_vars(0, SymID("symbol_test_v"), S(S::Int));
-  ASSERT_TRUE(env.variable_of(f1.seq(0).lv()).has_value());
-  EXPECT_EQ(env.name_of(v), f2.seq(0).lv());
+  ASSERT_TRUE(env.variable_of(ta.child(f1, 0).var()).has_value());
+  EXPECT_EQ(env.name_of(v), ta.child(f2, 0).var());
   EXPECT_TRUE(env.contains("symbol_test_v"));
   EXPECT_FALSE(env.contains("symbol_test_absent"));
 
@@ -125,7 +125,7 @@ TEST(SymID, AnonymousVariablesInEnvironments) {
   EXPECT_FALSE(env.contains(SymID::fresh()));
   // Printing an anonymous variable does not need a name.
   ::testing::internal::CaptureStdout();
-  var(t).print();
+  ta.print(var(t), true);
   EXPECT_EQ(::testing::internal::GetCapturedStdout(), "% " + t.to_string());
 }
 

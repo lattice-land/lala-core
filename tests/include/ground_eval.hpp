@@ -24,22 +24,21 @@ using Assignment = std::unordered_map<SymID, logic_int>;
 /** The value of `t` under `a` (Booleans are 0 and 1, a formula holds when its value is not 0), or `{}` if it is undefined (e.g., a division by zero) or not supported.
  * An existential quantifier holds; the variables it declares are given by `a`. */
 template <class Alloc>
-std::optional<logic_int> ground_eval(const Term<Alloc>& t, const Assignment& a) {
-  using T = Term<Alloc>;
-  switch(t.index()) {
-    case T::B: return t.b() ? 1 : 0;
-    case T::Z: return t.z();
-    case T::LV: {
-      auto it = a.find(t.lv());
+std::optional<logic_int> ground_eval(const FormulaArena<Alloc>& arena, Ref t, const Assignment& a) {
+  switch(t.kind()) {
+    case TermKind::BOOL: return t.boolean() ? 1 : 0;
+    case TermKind::INT: case TermKind::BIG_INT: return arena.int_value(t);
+    case TermKind::VAR: {
+      auto it = a.find(t.var());
       if(it == a.end()) { return {}; }
       return it->second;
     }
-    case T::E: return 1;
-    case T::Seq: break;
+    case TermKind::EXISTS: return 1;
+    case TermKind::APP: break;
     default: return {};
   }
-  SymID sig = t.op();
-  size_t n = t.arity();
+  SymID sig = arena.op(t);
+  size_t n = arena.arity(t);
   // A symbol applied to a wrong number of arguments has no value.
   switch(sig) {
     case sig::AND: case sig::OR: case sig::ZADD: case sig::ZMUL: break;
@@ -47,7 +46,7 @@ std::optional<logic_int> ground_eval(const Term<Alloc>& t, const Assignment& a) 
     case sig::ITE: if(n != 3) { return {}; } break;
     default: if(n != 2) { return {}; } break;
   }
-  auto arg = [&](size_t i) { return ground_eval(t.seq(i), a); };
+  auto arg = [&](size_t i) { return ground_eval(arena, arena.child(t, i), a); };
   // Short-circuit free evaluation of all arguments, except for the set of `sig::IN`.
   std::vector<logic_int> v;
   if(sig != sig::IN) {
@@ -92,11 +91,11 @@ std::optional<logic_int> ground_eval(const Term<Alloc>& t, const Assignment& a) 
     case sig::INT2BOOL: return b(v[0] != 0);
     case sig::IN: {
       auto x = arg(0);
-      if(!x.has_value() || !t.seq(1).is(T::S)) { return {}; }
-      auto set = t.seq(1).s();
+      if(!x.has_value() || !arena.is_set(arena.child(t, 1))) { return {}; }
+      auto set = arena.set_intervals(arena.child(t, 1));
       for(size_t i = 0; i < set.size(); ++i) {
-        auto l = ground_eval(battery::get<0>(set[i]), a);
-        auto u = ground_eval(battery::get<1>(set[i]), a);
+        auto l = ground_eval(arena, battery::get<0>(set[i]), a);
+        auto u = ground_eval(arena, battery::get<1>(set[i]), a);
         if(!l.has_value() || !u.has_value()) { return {}; }
         if(*x >= *l && *x <= *u) { return 1; }
       }
@@ -123,13 +122,13 @@ inline std::vector<Assignment> small_assignments() {
   return res;
 }
 
-/** `f` and `g` have the same value (as formulas: zero or not) on every assignment where `f` is defined. */
+/** `f` and `g` (terms of `arena`) have the same value (as formulas: zero or not) on every assignment where `f` is defined. */
 template <class Alloc>
-bool same_meaning(const Term<Alloc>& f, const Term<Alloc>& g, const std::vector<Assignment>& assignments, bool as_formula = true) {
+bool same_meaning(const FormulaArena<Alloc>& arena, Ref f, Ref g, const std::vector<Assignment>& assignments, bool as_formula = true) {
   for(const auto& a : assignments) {
-    auto vf = ground_eval(f, a);
+    auto vf = ground_eval(arena, f, a);
     if(!vf.has_value()) { continue; }
-    auto vg = ground_eval(g, a);
+    auto vg = ground_eval(arena, g, a);
     if(!vg.has_value()) { return false; }
     if(as_formula ? ((*vf != 0) != (*vg != 0)) : (*vf != *vg)) { return false; }
   }
@@ -150,9 +149,9 @@ class RandomFormulas {
     std::vector<Ref> cs;
     int n = 2 + pick(2);
     for(int i = 0; i < n; ++i) {
-      cs.push_back((is_int ? int_term(depth - 1) : bool_term(depth - 1)).ref());
+      cs.push_back(is_int ? int_term(depth - 1) : bool_term(depth - 1));
     }
-    return term(test_arena().make(sig, battery::span<const Ref>(cs.data(), cs.size())));
+    return ta.make(sig, battery::span<const Ref>(cs.data(), cs.size()));
   }
 
 public:
@@ -196,12 +195,12 @@ public:
       case 9: {
         T e = int_term(depth - 1);
         int l = pick(5) - 2;
-        std::vector<Ref> bounds = {test_arena().make_int(l), test_arena().make_int(l + pick(2))};
+        std::vector<Ref> bounds = {ta.make_int(l), ta.make_int(l + pick(2))};
         if(pick(2)) {
-          bounds.push_back(test_arena().make_int(l + 2));
-          bounds.push_back(test_arena().make_int(l + 3));
+          bounds.push_back(ta.make_int(l + 2));
+          bounds.push_back(ta.make_int(l + 3));
         }
-        T set = term(test_arena().make_set(battery::span<const Ref>(bounds.data(), bounds.size())));
+        T set = ta.make_set(battery::span<const Ref>(bounds.data(), bounds.size()));
         return binary(e, sig::IN, set);
       }
       case 10: { T x = ivar(); T y = ivar(); SymID s = pick(2) ? sig::ZEQ : sig::ZNEQ; return binary(binary(x, sig::ZADD, unary(sig::ZNEG, y)), s, z(0)); }

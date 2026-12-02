@@ -124,8 +124,7 @@ TEST(FormulaArena, BigIntegers) {
     EXPECT_TRUE(r.is_block());
     EXPECT_TRUE(a.is_int(r));
     EXPECT_EQ(a.int_value(r), v);
-    EXPECT_EQ(T(a, r).z(), v);
-    EXPECT_TRUE(T(a, r).is(T::Z));
+    EXPECT_EQ(r.kind(), TermKind::BIG_INT);
   }
   Ref small = a.make_int(7);
   EXPECT_TRUE(small.is_small_int());
@@ -245,10 +244,10 @@ TEST(FormulaArena, Applications) {
   EXPECT_EQ(a.op(search), SymID("search"));
   EXPECT_EQ(a.arity(input_order), 0);
   // Built-in and extended symbols are both applications.
-  EXPECT_TRUE(T(a, search).is(T::Seq));
-  EXPECT_FALSE(T(a, search).is_builtin());
-  EXPECT_TRUE(T(a, eq).is(T::Seq));
-  EXPECT_TRUE(T(a, eq).is_builtin());
+  EXPECT_TRUE(a.is_app(search));
+  EXPECT_FALSE(a.is_builtin(search));
+  EXPECT_TRUE(a.is_app(eq));
+  EXPECT_TRUE(a.is_builtin(eq));
 }
 
 TEST(FormulaArena, Flattening) {
@@ -275,12 +274,11 @@ TEST(FormulaArena, Sets) {
   EXPECT_TRUE(a.is_set(s));
   EXPECT_EQ(a.arity(s), 2);
   ASSERT_EQ(a.children(s).size(), 4);
-  T t(a, s);
-  EXPECT_TRUE(t.is(T::S));
-  ASSERT_EQ(t.s().size(), 2);
-  EXPECT_EQ(battery::get<0>(t.s()[0]).z(), 1);
-  EXPECT_EQ(battery::get<1>(t.s()[0]).z(), 3);
-  EXPECT_EQ(battery::get<0>(t.s()[1]).z(), 5);
+  SetIntervals itvs = a.set_intervals(s);
+  ASSERT_EQ(itvs.size(), 2);
+  EXPECT_EQ(a.int_value(battery::get<0>(itvs[0])), 1);
+  EXPECT_EQ(a.int_value(battery::get<1>(itvs[0])), 3);
+  EXPECT_EQ(a.int_value(battery::get<0>(itvs[1])), 5);
   // A set of sets, and the empty set.
   Ref empty = a.make_set({});
   Ref ss = a.make_set({empty, s});
@@ -296,7 +294,7 @@ TEST(FormulaArena, Existentials) {
     EXPECT_TRUE(a.is_exists(e));
     EXPECT_EQ(a.exists_var(e), x);
     EXPECT_TRUE(a.exists_sort(e) == sort);
-    EXPECT_EQ(T(a, e).index(), T::E);
+    EXPECT_EQ(e.kind(), TermKind::EXISTS);
   }
   // The deepest sort supported.
   S deep(S::Int);
@@ -324,7 +322,7 @@ TEST(FormulaArenaDeathTest, PreconditionsAreChecked) {
   Arena a;
   Ref search = a.make(SymID("death_search"), {});
   // An extended symbol has a `SymID`, but no built-in notation.
-  EXPECT_DEATH(string_of_sig(T(a, search).op()), "");
+  EXPECT_DEATH(string_of_sig(a.op(search)), "");
   EXPECT_DEATH(Ref::small_int(logic_int(Ref::MAX_INT) + 1), "");
   S deep(S::Int);
   for(int i = 0; i < Arena::MAX_SORT_DEPTH; ++i) {
@@ -464,95 +462,95 @@ namespace {
 
 TEST(Term, Accessors) {
   T f = all_kinds_formula();
-  ASSERT_TRUE(f.is(T::Seq));
-  EXPECT_EQ(f.op(), sig::AND);
-  EXPECT_TRUE(f.is_logical());
-  ASSERT_EQ(f.arity(), 11);
-  ASSERT_EQ(f.seq().size(), 11);
+  ASSERT_TRUE(ta.is_app(f));
+  EXPECT_EQ(ta.op(f), sig::AND);
+  EXPECT_TRUE(is_logical(ta, f));
+  ASSERT_EQ(ta.arity(f), 11);
+  ASSERT_EQ(ta.children(f).size(), 11);
   // Existentials.
-  T ex = f.seq(0);
-  ASSERT_TRUE(ex.is(T::E));
-  EXPECT_EQ(battery::get<0>(ex.exists()), SymID("ak_x"));
-  EXPECT_TRUE(battery::get<1>(ex.exists()).is_int());
-  EXPECT_TRUE(*f.seq(1).sort() == S(S::Set, S(S::Int)));
+  T ex = ta.child(f, 0);
+  ASSERT_TRUE(ta.is_exists(ex));
+  EXPECT_EQ(battery::get<0>(ta.exists(ex)), SymID("ak_x"));
+  EXPECT_TRUE(battery::get<1>(ta.exists(ex)).is_int());
+  EXPECT_TRUE(*ta.sort(ta.child(f, 1)) == S(S::Set, S(S::Int)));
   // Comparison with a variable and an inline integer.
-  T le = f.seq(2);
-  EXPECT_TRUE(le.is_binary());
-  EXPECT_FALSE(le.is_unary());
-  EXPECT_TRUE(le.is_comparison());
-  EXPECT_TRUE(le.is_predicate());
-  EXPECT_FALSE(le.is_logical());
-  EXPECT_TRUE(le.seq(0).is_variable());
-  EXPECT_EQ(le.seq(0).lv(), SymID("ak_x"));
-  ASSERT_TRUE(le.seq(1).is(T::Z));
-  EXPECT_EQ(le.seq(1).z(), Ref::MAX_INT);
-  EXPECT_EQ(le.seq(1).to_z(), Ref::MAX_INT);
-  EXPECT_TRUE(le.seq(1).is_constant());
+  T le = ta.child(f, 2);
+  EXPECT_TRUE(ta.is_binary(le));
+  EXPECT_FALSE(ta.is_unary(le));
+  EXPECT_TRUE(is_arithmetic_comparison(ta, le));
+  EXPECT_TRUE(is_predicate(ta, le));
+  EXPECT_FALSE(is_logical(ta, le));
+  EXPECT_TRUE(ta.child(le, 0).is_var());
+  EXPECT_EQ(ta.child(le, 0).var(), SymID("ak_x"));
+  ASSERT_TRUE(ta.is_int(ta.child(le, 1)));
+  EXPECT_EQ(ta.int_value(ta.child(le, 1)), Ref::MAX_INT);
+  EXPECT_EQ(ta.to_z(ta.child(le, 1)), Ref::MAX_INT);
+  EXPECT_TRUE(ta.is_constant(ta.child(le, 1)));
   // A big integer.
-  EXPECT_EQ(f.seq(3).seq(1).z(), logic_int(Ref::MIN_INT) - 1);
+  EXPECT_EQ(ta.int_value(ta.child(f, 3, 1)), logic_int(Ref::MIN_INT) - 1);
   // A set of intervals.
-  T set = f.seq(4).seq(1);
-  ASSERT_TRUE(set.is(T::S));
-  ASSERT_EQ(set.s().size(), 2);
-  EXPECT_EQ(battery::get<0>(set.s()[0]).z(), 1);
-  EXPECT_EQ(battery::get<1>(set.s()[0]).z(), 3);
-  EXPECT_EQ(battery::get<0>(set.s()[1]).z(), 7);
-  EXPECT_TRUE(set.is_constant());
+  T set = ta.child(f, 4, 1);
+  ASSERT_TRUE(ta.is_set(set));
+  ASSERT_EQ(ta.set_intervals(set).size(), 2);
+  EXPECT_EQ(ta.int_value(battery::get<0>(ta.set_intervals(set)[0])), 1);
+  EXPECT_EQ(ta.int_value(battery::get<1>(ta.set_intervals(set)[0])), 3);
+  EXPECT_EQ(ta.int_value(battery::get<0>(ta.set_intervals(set)[1])), 7);
+  EXPECT_TRUE(ta.is_constant(set));
   // A conversion and a real number.
-  T rle = f.seq(5);
-  EXPECT_TRUE(rle.seq(0).is_unary());
-  EXPECT_EQ(rle.seq(0).op(), sig::INT2REAL);
-  ASSERT_TRUE(rle.seq(1).is(T::R));
-  EXPECT_EQ(battery::get<0>(rle.seq(1).r()), 1.25);
-  EXPECT_EQ(battery::get<1>(rle.seq(1).r()), 1.5);
+  T rle = ta.child(f, 5);
+  EXPECT_TRUE(ta.is_unary(ta.child(rle, 0)));
+  EXPECT_EQ(ta.op(ta.child(rle, 0)), sig::INT2REAL);
+  ASSERT_TRUE(ta.is_real(ta.child(rle, 1)));
+  EXPECT_EQ(battery::get<0>(ta.real(ta.child(rle, 1))), 1.25);
+  EXPECT_EQ(battery::get<1>(ta.real(ta.child(rle, 1))), 1.5);
   // Booleans and logical connectors.
-  T eqv = f.seq(6);
-  ASSERT_TRUE(eqv.seq(1).seq(0).is(T::B));
-  EXPECT_TRUE(eqv.seq(1).seq(0).b());
-  EXPECT_TRUE(eqv.seq(1).seq(0).is_true());
-  EXPECT_FALSE(eqv.seq(1).seq(0).is_false());
-  EXPECT_EQ(eqv.seq(1).seq(1).op(), sig::NOT);
-  EXPECT_TRUE(eqv.seq(1).is_logical());
+  T eqv = ta.child(f, 6);
+  ASSERT_TRUE(ta.child(eqv, 1, 0).is_bool());
+  EXPECT_TRUE(ta.child(eqv, 1, 0).boolean());
+  EXPECT_TRUE(ta.is_true(ta.child(eqv, 1, 0)));
+  EXPECT_FALSE(ta.is_false(ta.child(eqv, 1, 0)));
+  EXPECT_EQ(ta.op(ta.child(eqv, 1, 1)), sig::NOT);
+  EXPECT_TRUE(is_logical(ta, ta.child(eqv, 1)));
   // An n-ary application.
-  T add = f.seq(7);
-  ASSERT_EQ(add.arity(), 3);
-  EXPECT_EQ(add.seq()[1].z(), -5);
-  EXPECT_EQ(add.seq(2).op(), sig::ZMUL);
+  T add = ta.child(f, 7);
+  ASSERT_EQ(ta.arity(add), 3);
+  EXPECT_EQ(ta.int_value(ta.children(add)[1]), -5);
+  EXPECT_EQ(ta.op(ta.child(add, 2)), sig::ZMUL);
   // Extended symbols.
-  T search = f.seq(8);
-  ASSERT_TRUE(search.is(T::Seq));
-  EXPECT_FALSE(search.is_builtin());
-  EXPECT_EQ(search.op().str(), "search");
-  ASSERT_EQ(search.seq().size(), 3);
-  EXPECT_TRUE(search.seq(0).is(T::Seq));
-  EXPECT_FALSE(search.seq(0).is_builtin());
-  EXPECT_EQ(search.seq(0).arity(), 0);
-  EXPECT_TRUE(search.seq(2).is_variable());
+  T search = ta.child(f, 8);
+  ASSERT_TRUE(ta.is_app(search));
+  EXPECT_FALSE(ta.is_builtin(search));
+  EXPECT_EQ(ta.op(search).str(), "search");
+  ASSERT_EQ(ta.children(search).size(), 3);
+  EXPECT_TRUE(ta.is_app(ta.child(search, 0)));
+  EXPECT_FALSE(ta.is_builtin(ta.child(search, 0)));
+  EXPECT_EQ(ta.arity(ta.child(search, 0)), 0);
+  EXPECT_TRUE(ta.child(search, 2).is_var());
   // Unary predicate and the empty set.
-  EXPECT_TRUE(f.seq(9).is_unary());
-  EXPECT_EQ(f.seq(9).op(), sig::MINIMIZE);
-  ASSERT_TRUE(f.seq(10).seq(1).is(T::S));
-  EXPECT_EQ(f.seq(10).seq(1).s().size(), 0);
+  EXPECT_TRUE(ta.is_unary(ta.child(f, 9)));
+  EXPECT_EQ(ta.op(ta.child(f, 9)), sig::MINIMIZE);
+  ASSERT_TRUE(ta.is_set(ta.child(f, 10, 1)));
+  EXPECT_EQ(ta.set_intervals(ta.child(f, 10, 1)).size(), 0);
 }
 
 /** An extended symbol is an application like a built-in one, whose symbol is none of the constants of `sig`, and on which the predicates of the signature are false. */
 TEST(Term, ExtendedSymbols) {
   T foo = app("foo", {var("x"), z(3)});
-  ASSERT_TRUE(foo.is(T::Seq));
-  EXPECT_FALSE(foo.is_builtin());
-  EXPECT_EQ(foo.op().str(), "foo");
-  EXPECT_FALSE(is_builtin(foo.op()));
+  ASSERT_TRUE(ta.is_app(foo));
+  EXPECT_FALSE(ta.is_builtin(foo));
+  EXPECT_EQ(ta.op(foo).str(), "foo");
+  EXPECT_FALSE(is_builtin(ta.op(foo)));
   for(int i = 0; i < NUM_BUILTIN_SYMBOLS; ++i) {
-    EXPECT_NE(foo.op(), SymID::from_id(i));
+    EXPECT_NE(ta.op(foo), SymID::from_id(i));
   }
   // Two arguments, but not a built-in operation.
-  EXPECT_EQ(foo.arity(), 2);
-  EXPECT_FALSE(foo.is_binary());
-  EXPECT_FALSE(app("foo", {var("x")}).is_unary());
+  EXPECT_EQ(ta.arity(foo), 2);
+  EXPECT_FALSE(ta.is_binary(foo));
+  EXPECT_FALSE(ta.is_unary(app("foo", {var("x")})));
   // Its sort is unknown, even when the sort of an argument is known.
-  EXPECT_FALSE(foo.sort().has_value());
+  EXPECT_FALSE(ta.sort(foo).has_value());
   // The predicates of the signature are false on it.
-  SymID s = foo.op();
+  SymID s = ta.op(foo);
   EXPECT_FALSE(is_logical(s));
   EXPECT_FALSE(is_predicate(s));
   EXPECT_FALSE(is_associative(s));
@@ -561,29 +559,28 @@ TEST(Term, ExtendedSymbols) {
   EXPECT_FALSE(is_division(s) || is_modulo(s));
   EXPECT_FALSE(is_arithmetic_comparison(s) || is_polymorphic_comparison(s));
   EXPECT_FALSE(result_sort_of<standard_allocator>(s).has_value());
-  EXPECT_FALSE(foo.is_logical());
-  EXPECT_FALSE(foo.is_predicate());
-  EXPECT_FALSE(foo.is_comparison());
+  EXPECT_FALSE(is_logical(ta, foo));
+  EXPECT_FALSE(is_predicate(ta, foo));
+  EXPECT_FALSE(is_arithmetic_comparison(ta, foo));
 }
 
 TEST(FormulaArena, StructuralEquality) {
   T f = all_kinds_formula();
   Arena a, b;
-  Ref ra = copy_into(f, a);
+  Ref ra = a.copy_from(ta, f);
   b.make(sig::ZADD, {Ref::var(SymID("eq_garbage")), Ref::small_int(1)}); // Different offsets in `b`.
-  Ref rb = copy_into(f, b);
+  Ref rb = b.copy_from(ta, f);
   EXPECT_TRUE(a.equal(ra, b, rb));
-  EXPECT_TRUE(same_term(T(a, ra), T(b, rb)));
-  Ref other = copy_into(binary(var("ak_x"), sig::ZLEQ, z(3)), b);
+  EXPECT_NE(ra, rb); // `==` is identity: same structure, but different blocks.
+  Ref other = b.copy_from(ta, binary(var("ak_x"), sig::ZLEQ, z(3)));
   EXPECT_FALSE(a.equal(ra, b, other));
-  EXPECT_TRUE(!same_term(T(a, ra), T(b, other)));
 }
 
 /** The printing of formulas (it was the one of `TFormula`). */
 TEST(FormulaArena, Print) {
   T f = all_kinds_formula();
   ::testing::internal::CaptureStdout();
-  f.arena().print(f.ref(), true);
+  ta.print(f, true);
   std::string actual = ::testing::internal::GetCapturedStdout();
   EXPECT_EQ(actual,
     "% (var ak_x:Z ∧ \n"
