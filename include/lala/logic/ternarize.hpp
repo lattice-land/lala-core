@@ -122,7 +122,7 @@ public:
   /** The environment is helpful to recover the sort of the free variables. */
   Ternarizer(arena_type& arena, const Env& env): arena(arena), env(env), conjunction(arena.get_allocator()), existentials(arena.get_allocator()) {}
 
-  /** The variable `__CONSTANT_<k>`, which is equal to the constant `term` (an integer or a Boolean).
+  /** The variable `__CONSTANT_<k>`, which is equal to `term`, an integer or Boolean constant.
    * If this variable already exists, it is returned. */
   Term ternarize_constant(Term term) {
     logic_int index = arena.to_z(term);

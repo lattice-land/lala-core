@@ -1110,7 +1110,7 @@ public:
     return res;
   }
 
-  /** A deep copy of the term `term` of `other` (possibly this arena) into this arena. Shared blocks are copied as many times as they occur. */
+  /** A deep copy of `term`, a term of `other` (possibly this arena), into this arena. Shared blocks are copied as many times as they occur. */
   template <class Alloc2>
   Term copy_from(const FormulaArena<Alloc2>& other, Term term) {
     if(!term.is_block()) {
@@ -1138,7 +1138,7 @@ public:
 
   /* --- Roots --- */
 
-  /** Add `term` to the conjunction of the roots. If `flatten`, a conjunction `term` is split into several roots. */
+  /** Add `term` to the conjunction of the roots. If `flatten` and `term` is a conjunction, it is split into several roots. */
   void push_root(Term term, bool flatten = true) {
     if(flatten && is_app_of(term, sig::AND)) {
       size_t first = term.offset() + 2;
@@ -1195,7 +1195,7 @@ public:
     return battery::span<const Term>(words.data() + term.offset() + 2, k);
   }
 
-  /** The `i`-th child of the application `term` (or the `i`-th bound of the set `term`). */
+  /** The `i`-th child of `term` if it is an application, or its `i`-th bound if it is a set. */
   CUDA Term child(Term term, size_t i) const { return children(term)[i]; }
 
   /** A descendant of `term`: `child(term, i, j, ...)` is `child(child(term, i), j, ...)`, e.g., `child(term, 1, 0)` is the first child of the second child of `term`. */

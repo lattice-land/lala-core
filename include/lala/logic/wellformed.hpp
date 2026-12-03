@@ -439,7 +439,7 @@ private:
 
 } // namespace impl
 
-/** \return `true` if the term `term` of `arena` is a well-formed formula with respect to the sorted signature, where the sorts of the variables are given by the existential quantifiers in `term` or by `env`.
+/** \return `true` if `term` (a term of `arena`) is a well-formed formula with respect to the sorted signature, where the sorts of the variables are given by the existential quantifiers in `term` or by `env`.
  * A formula has the sort `Bool`; use `sort_of_term` for terms of other sorts.
  * If `term` is not well-formed, `diag` explains the first error found. */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
@@ -475,7 +475,7 @@ bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env = Env()) {
   return is_wellformed(arena, env, diag);
 }
 
-/** \return The sort of the term `t` of `arena` if it is well-formed, where the sorts of the variables are given by `env` (and the existential quantifiers in `t`).
+/** \return The sort of `t` (a term of `arena`) if it is well-formed, where the sorts of the variables are given by `env` (and the existential quantifiers in `t`).
  * Contrarily to `FormulaArena::sort`, the sort of logical variables is known, and existential quantifiers have the sort `Bool`.
  * The result is `{}` if `t` is not well-formed, or if its sort is a set of unknown elements (e.g., the empty set). */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>

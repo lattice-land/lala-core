@@ -590,7 +590,7 @@ private:
     return arena.make(sig::IN, {var, set});
   }
 
-  /** The representative of the variable `term`, or its constant if it is eliminated.
+  /** The representative of `term` (a variable), or its constant if it is eliminated.
    * If the variable is eliminated, but still appears in a constraint at this stage, it is an "extra" constraint not in TNF: the variable is substituted by its constant. */
   template <class Alloc2>
   Term substitute_var(FormulaArena<Alloc2>& arena, Term term) const {
@@ -611,7 +611,7 @@ private:
   }
 
 public:
-  /** Given any formula `term` (not necessarily in TNF), substitute in place each variable by its representative, or by its constant if it is eliminated.
+  /** Given `term` (any formula, not necessarily in TNF), substitute in place each variable by its representative, or by its constant if it is eliminated.
    * \return `term`, or the substituted variable if `term` is a variable. */
   template <class Alloc2>
   Term substitute(FormulaArena<Alloc2>& arena, Term term) const {

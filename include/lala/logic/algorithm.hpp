@@ -12,7 +12,7 @@ namespace lala {
 
 /* The read-only functions take the arena of the formula and the formula, a `Term` of this arena. */
 
-/** \return `true` if the formula `term` has the shape `variable <sig> constant`. */
+/** \return `true` if `term` has the shape `variable <sig> constant`. */
 template <class Alloc>
 CUDA NI bool is_v_op_constant(const FormulaArena<Alloc>& arena, Term term, SymID sig) {
   return arena.is_app(term)
@@ -21,7 +21,7 @@ CUDA NI bool is_v_op_constant(const FormulaArena<Alloc>& arena, Term term, SymID
     && arena.is_constant(arena.child(term, 1));
 }
 
-/** \return `true` if the formula `term` has the shape `variable op integer constant`, e.g., `x < 4`. */
+/** \return `true` if `term` has the shape `variable op integer constant`, e.g., `x < 4`. */
 template <class Alloc>
 CUDA NI bool is_v_op_z(const FormulaArena<Alloc>& arena, Term term, SymID sig) {
   return arena.is_app(term)
@@ -30,7 +30,7 @@ CUDA NI bool is_v_op_z(const FormulaArena<Alloc>& arena, Term term, SymID sig) {
     && arena.is_int(arena.child(term, 1));
 }
 
-/** \return `true` if the formula `term` has the shape `variable = variable` (integer, real or polymorphic equality) or `variable <=> variable`. */
+/** \return `true` if `term` has the shape `variable = variable` (integer, real or polymorphic equality) or `variable <=> variable`. */
 template <class Alloc>
 CUDA NI bool is_var_equality(const FormulaArena<Alloc>& arena, Term term) {
   return arena.is_app(term)
@@ -39,7 +39,7 @@ CUDA NI bool is_var_equality(const FormulaArena<Alloc>& arena, Term term) {
     && arena.child(term, 1).is_var();
 }
 
-/** Instantiates the polymorphic comparison `op` (`sig::EQ`, `sig::NEQ`, `sig::LEQ`, `sig::GEQ`, `sig::LT` or `sig::GT`) at the sort of `term`, as given by `arena.sort(f)`:
+/** Instantiates the polymorphic comparison `op` (`sig::EQ`, `sig::NEQ`, `sig::LEQ`, `sig::GEQ`, `sig::LT` or `sig::GT`) at the sort of `term`, as given by `arena.sort(term)`:
  * - Real numbers: the `R*` comparison (e.g., `sig::RLEQ`).
  * - Sets: `op` itself, since the polymorphic comparisons are the lexicographic order on sets, which has no monomorphic symbol. The inclusion order is `sig::SUBSETEQ`, `sig::SUPSETEQ`, etc.
  * - Otherwise: the `Z*` comparison (e.g., `sig::ZLEQ`). This covers integers, Booleans, and the formulas whose sort cannot be recovered without an environment (e.g., variables).
@@ -151,7 +151,7 @@ namespace impl {
   template <class Alloc>
   CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Term term, int nvars, int& count);
 
-  /** \return `true` if `num_vars(arena, f) == nvars`, `false` otherwise. */
+  /** \return `true` if `num_vars(arena, term) == nvars`, `false` otherwise. */
   template <class Alloc>
   CUDA NI bool has_n_vars(const FormulaArena<Alloc>& arena, Term term, int nvars, int& count) {
     switch(term.kind()) {
@@ -182,7 +182,7 @@ CUDA Term var_in(const FormulaArena<Alloc>& arena, Term term) {
   return v.has_value() ? *v : term;
 }
 
-/** \return The number of variables occurring in the formula `term` including existential quantifiers and logical variables.
+/** \return The number of variables occurring in `term`, including existential quantifiers and logical variables.
  * Each occurrence of a variable is added up (duplicates are counted). */
 template <class Alloc>
 CUDA NI int num_vars(const FormulaArena<Alloc>& arena, Term term)
@@ -202,7 +202,7 @@ CUDA size_t num_quantified_vars(const FormulaArena<Alloc>& arena, Term term) {
   return impl::num_qf_vars(arena, term);
 }
 
-/** \return `true` if `num_vars(arena, f) == 1`, `false` otherwise. */
+/** \return `true` if `num_vars(arena, term) == 1`, `false` otherwise. */
 template <class Alloc>
 CUDA NI bool has_one_var(const FormulaArena<Alloc>& arena, Term term)
 {
@@ -1055,7 +1055,7 @@ Term make_binary_like(const FormulaArena<A>& src, Term lhs, SymID sig, Term rhs,
   return scratch.make(sig, {l, r});
 }
 
-/** The negation of the term `term` of `src`. \return A term of `scratch`, or nothing if `term` cannot be negated. */
+/** The negation of `term`, a term of `src`. \return A term of `scratch`, or nothing if `term` cannot be negated. */
 template <class A, class A2>
 std::optional<Term> negate_like(const FormulaArena<A>& src, Term term, FormulaArena<A2>& scratch) {
   return negate(scratch, scratch.copy_from(src, term));

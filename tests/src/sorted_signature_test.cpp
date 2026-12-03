@@ -12,7 +12,7 @@ using namespace lala::testing;
 using namespace battery;
 
 namespace {
-  /** `var x:Z, var y:Z, var a:R, var r:R, var b:B, var s:S(Z), var t:S(Z)` and the formula `term`. */
+  /** `var x:Z, var y:Z, var a:R, var r:R, var b:B, var s:S(Z), var t:S(Z)` and `term`. */
   T with_decls(const T& term) {
     return conj({exists("x", S::Int), exists("y", S::Int), exists("a", S::Real), exists("r", S::Real), exists("b", S::Bool),
       exists(SymID("s"), S(S::Set, S(S::Int))), exists(SymID("t"), S(S::Set, S(S::Int))), term});
@@ -41,7 +41,7 @@ namespace {
     EXPECT_TRUE(is_wellformed(arena));
   }
 
-  /** The diagnostic of the ill-formed formula `g` (a term of `test_arena()`, or an arena): its message, and the printed subformula. */
+  /** The diagnostic of `g`, which is ill-formed (a term of `test_arena()`, or an arena): its message, and the printed subformula. */
   template <class G>
   std::pair<std::string, std::string> diagnostic_of(const G& g, const VarEnv<standard_allocator>& env = VarEnv<standard_allocator>()) {
     WFDiagnostic<standard_allocator> diag;
