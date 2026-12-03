@@ -157,15 +157,13 @@ namespace {
 }
 
 TEST(SortedSignature, TernarizeBooleanToplevel) {
-  // `bool2int(b)` at toplevel is not well-formed, but the ternary form is a lower-level language where Booleans are integers.
-  expect_unary_ternary_form(unary(sig::BOOL2INT, var("b")), {var_eq("b", 1)});
   expect_unary_ternary_form(var("b"), {var_eq("b", 1)});
   expect_unary_ternary_form(unary(sig::NOT, var("b")), {var_eq("b", 0)});
   // `bool_lt(a, b)` in FlatZinc is `not a /\ b`.
   expect_unary_ternary_form(binary(unary(sig::NOT, var("a")), sig::AND, var("b")), {var_eq("a", 0), var_eq("b", 1)});
-  // An integer variable at toplevel holds when it is different from 0 (reified, as `x != 0` is not an interval).
+  // An integer is not a Boolean: `int2bool(x)` at toplevel is `x != 0` (reified, as `x != 0` is not an interval).
   Arena t;
-  set_roots(t, binary(exists("x", S::Int), sig::AND, var("x")));
+  set_roots(t, binary(exists("x", S::Int), sig::AND, unary(sig::INT2BOOL, var("x"))));
   ternarize(t);
   bool reified = false;
   for(Term root : t.roots()) {

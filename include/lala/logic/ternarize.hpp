@@ -175,27 +175,18 @@ private:
     SymID s = arena.op(term);
     switch(s) {
       // -x ~~> t = 0 - x
-      case sig::ZNEG: {
-        Term t = push_ternary(introduce_int_var(), ternarize(arena.make_int(0)), sig::ZSUB, x);
-        if(toplevel) {
-          return ternarize(mk(sig::ZNEQ, {t, arena.make_int(0)}), true);
-        }
-        return t;
-      }
+      case sig::ZNEG: return push_ternary(introduce_int_var(), ternarize(arena.make_int(0)), sig::ZSUB, x);
       // |x| ~~> t1 = 0 - x /\ t2 = max(x, t1) /\ t2 >= 0
       case sig::ZABS: {
         Term t1 = ternarize(mk(sig::ZNEG, {x}));
         Term t2 = introduce_int_var();
         compute(mk(sig::ZEQ, {t2, mk(sig::ZMAX, {x, t1})}));
         compute(mk(sig::ZGEQ, {t2, arena.make_int(0)}));
-        if(toplevel) {
-          return ternarize(mk(sig::ZNEQ, {t2, arena.make_int(0)}), true);
-        }
         return t2;
       }
       // not x ~~> ternarize(x = 0) ~~> t = (x = 0)
       case sig::NOT: {
-        // At toplevel, `not x` holds when `x = 0` (for a Boolean in {0,1} as for an integer, which is true when different from 0).
+        // At toplevel, `not x` holds when `x = 0` (a Boolean is in {0,1}).
         if(toplevel) {
           compute(mk(sig::ZEQ, {x, arena.make_int(0)}));
           return x;
@@ -203,13 +194,7 @@ private:
         return ternarize(mk(sig::ZEQ, {x, arena.make_int(0)}));
       }
       // In the ternary form, Booleans are integers in {0,1}, hence `bool2int(x)` is `x`.
-      case sig::BOOL2INT: {
-        // At toplevel, `bool2int(x)` holds when `x = 1`.
-        if(toplevel) {
-          compute(mk(sig::ZEQ, {x, arena.make_int(1)}));
-        }
-        return x;
-      }
+      case sig::BOOL2INT: return x;
       // int2bool(x) ~~> ternarize(x != 0)
       case sig::INT2BOOL: return ternarize(mk(sig::ZNEQ, {x, arena.make_int(0)}), toplevel);
       case sig::MINIMIZE:
@@ -237,15 +222,6 @@ private:
     }
     assert(false); // undeclared variable.
     return false;
-  }
-
-  /** Let `t` be a variable in a logical context, e.g. `X \/ Y`.
-   * If `t` is an integer, the semantics is that `t` is true whenever `t != 0`, and not only when `t == 1`. */
-  Term booleanize(Term t, SymID s) {
-    if(is_logical(s) && !is_boolean(t)) {
-      return ternarize(mk(sig::ZNEQ, {t, arena.make_int(0)}));
-    }
-    return t;
   }
 
   Term ternarize_binary(Term term, bool toplevel) {
@@ -289,9 +265,7 @@ private:
     }
     SymID s = arena.op(term);
     t1 = ternarize(arena.child(term, 0));
-    t1 = booleanize(t1, s);
     t2 = ternarize(arena.child(term, 1));
-    t2 = booleanize(t2, s);
     // We introduce a new temporary variable `t0`.
     // Its sort is decided by the result of the operator, and whether we are at toplevel or not.
     if(!almost_ternary) {
@@ -393,14 +367,9 @@ private:
 
   Term ternarize(Term term, bool toplevel = false) {
     if(term.is_var()) {
+      // At toplevel, a Boolean variable (in {0,1}) holds when `term = 1`.
       if(toplevel) {
-        // A Boolean variable is in {0,1}, hence it holds when `f = 1`.
-        if(is_boolean(term)) {
-          compute(mk(sig::ZEQ, {term, arena.make_int(1)}));
-          return term;
-        }
-        // An integer variable holds when it is different from 0.
-        return ternarize(mk(sig::ZNEQ, {term, arena.make_int(0)}), true);
+        compute(mk(sig::ZEQ, {term, arena.make_int(1)}));
       }
       return term;
     }
@@ -474,6 +443,7 @@ public:
  * 2. `x = (y <op> z)` where `<op>` is a binary integer operator, either arithmetic or a comparison (`sig::ZEQ`, `sig::ZLEQ`).
  * This ternary form is used by the lala-pc/PIR solver.
  * In this form, Booleans are integers in {0,1}: `sig::BOOL2INT` is erased and `sig::INT2BOOL(x)` becomes `x != 0`.
+ * An integer is not a Boolean: in a Boolean context, an integer must be converted with `sig::INT2BOOL` (as in a well-sorted formula, see `is_wellformed`).
  * The roots are replaced by the existentials and the constraints of the ternary form, whose new terms are written in the same arena.
  * The temporary variables are anonymous (`SymID::fresh`), and each constant `k` is a variable `__CONSTANT_<k>` (`constants` are introduced first).
  */
