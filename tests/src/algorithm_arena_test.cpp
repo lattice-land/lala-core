@@ -10,7 +10,6 @@ using namespace lala;
 using namespace lala::testing;
 using namespace battery;
 
-
 namespace {
   /** Formulas built in an arena, without flattening (to see what the algorithms do). */
   struct Builder {

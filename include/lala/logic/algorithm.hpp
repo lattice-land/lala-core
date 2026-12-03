@@ -535,10 +535,6 @@ namespace impl {
     return term.is_bool() || arena.is_int(term);
   }
 
-
-
-
-
   template <class Alloc>
   bool is_app_n(const FormulaArena<Alloc>& arena, Term term, SymID sig, size_t n) {
     return arena.is_app_of(term, sig) && arena.arity(term) == n;
@@ -1043,7 +1039,6 @@ Term decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Term term) {
   return term;
 }
 
-
 /* --- Building a formula from the terms of a read-only arena ---
  * The new formula is built in a `scratch` arena owned by the caller, into which the terms of `src` are copied. */
 
@@ -1060,7 +1055,6 @@ template <class A, class A2>
 std::optional<Term> negate_like(const FormulaArena<A>& src, Term term, FormulaArena<A2>& scratch) {
   return negate(scratch, scratch.copy_from(src, term));
 }
-
 
 /* --- Queries on the formula held by an arena (the conjunction of its roots) --- */
 

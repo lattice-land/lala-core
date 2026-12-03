@@ -8,7 +8,6 @@
 #include "abstract_deps.hpp"
 #include "battery/dynamic_bitset.hpp"
 
-
 namespace lala {
 
 struct SimplifierStats {
@@ -63,7 +62,6 @@ public:
 
   template<class A2, class Alloc2>
   friend class Simplifier;
-
 
 private:
   /** The abstract type of the variables of the underlying store, in `env`. */
