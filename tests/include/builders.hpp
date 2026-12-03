@@ -68,10 +68,10 @@ inline T conj(const std::vector<T>& cs) {
   return ta.make(sig::AND, battery::span<const Term>(cs.data(), cs.size()));
 }
 
-/** Set the roots of `arena` to the conjuncts of `f`, a term of `test_arena()`. */
-inline void set_roots(Arena& arena, T f) {
+/** Set the roots of `arena` to the conjuncts of `term`, a term of `test_arena()`. */
+inline void set_roots(Arena& arena, T term) {
   arena.clear_roots();
-  arena.push_root(arena.copy_from(ta, f));
+  arena.push_root(arena.copy_from(ta, term));
 }
 
 } // namespace lala::testing

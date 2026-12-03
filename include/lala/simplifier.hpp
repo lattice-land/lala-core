@@ -157,12 +157,12 @@ public:
 
 public:
 
-  /** The variable of the store of `f`, a variable occurrence (immediate: no arena is needed). */
-  CUDA AVar var_of(Term f) const {
-    assert(f.is_var());
-    assert(env.variable_of(f.var()).has_value());
-    assert(env.variable_of(f.var())->get().avar_of(store_aty).has_value());
-    return env.variable_of(f.var())->get().avar_of(store_aty).value();
+  /** The variable of the store of `term`, a variable occurrence (immediate: no arena is needed). */
+  CUDA AVar var_of(Term term) const {
+    assert(term.is_var());
+    assert(env.variable_of(term.var()).has_value());
+    assert(env.variable_of(term.var())->get().avar_of(store_aty).has_value());
+    return env.variable_of(term.var())->get().avar_of(store_aty).value();
   }
 
 public:
@@ -590,15 +590,15 @@ private:
     return arena.make(sig::IN, {var, set});
   }
 
-  /** The representative of the variable `f`, or its constant if it is eliminated.
+  /** The representative of the variable `term`, or its constant if it is eliminated.
    * If the variable is eliminated, but still appears in a constraint at this stage, it is an "extra" constraint not in TNF: the variable is substituted by its constant. */
   template <class Alloc2>
-  Term substitute_var(FormulaArena<Alloc2>& arena, Term f) const {
-    AVar x = var_of(f);
+  Term substitute_var(FormulaArena<Alloc2>& arena, Term term) const {
+    AVar x = var_of(term);
     int root = equivalence_classes[x.vid()];
     if(x.vid() != root) {
       x = AVar{store_aty, root};
-      f = Term::var(env.name_of(x));
+      term = Term::var(env.name_of(x));
     }
     if(eliminated_variables.test(x.vid())) {
       logic_int k = (*sub)[x.vid()].lb().load();
@@ -607,28 +607,28 @@ private:
       }
       return arena.make_int(k);
     }
-    return f;
+    return term;
   }
 
 public:
-  /** Given any formula `f` (not necessarily in TNF), substitute in place each variable by its representative, or by its constant if it is eliminated.
-   * \return `f`, or the substituted variable if `f` is a variable. */
+  /** Given any formula `term` (not necessarily in TNF), substitute in place each variable by its representative, or by its constant if it is eliminated.
+   * \return `term`, or the substituted variable if `term` is a variable. */
   template <class Alloc2>
-  Term substitute(FormulaArena<Alloc2>& arena, Term f) const {
-    if(f.is_var()) {
-      return substitute_var(arena, f);
+  Term substitute(FormulaArena<Alloc2>& arena, Term term) const {
+    if(term.is_var()) {
+      return substitute_var(arena, term);
     }
-    if(arena.is_app(f)) {
-      size_t n = arena.arity(f);
+    if(arena.is_app(term)) {
+      size_t n = arena.arity(term);
       for(size_t i = 0; i < n; ++i) {
-        Term c = arena.child(f, i);
-        Term r = substitute(arena, c);
-        if(r != c) {
-          arena.children_mut(f)[i] = r;
+        Term c = arena.child(term, i);
+        Term substituted = substitute(arena, c);
+        if(substituted != c) {
+          arena.children_mut(term)[i] = substituted;
         }
       }
     }
-    return f;
+    return term;
   }
 
   /** The stage `deinterpret` on `arena`, in place: the roots become the existentials and the domains of the remaining variables,
@@ -654,8 +654,8 @@ public:
     }
     for(size_t i = 0; i < arena.roots().size(); ++i) {
       if(!eliminated_formulas.test(i)) {
-        Term r = arena.roots()[i];
-        rs.push_back(substitute ? this->substitute(arena, r) : r);
+        Term root = arena.roots()[i];
+        rs.push_back(substitute ? this->substitute(arena, root) : root);
       }
     }
     arena.set_roots(battery::span<const Term>(rs.data(), rs.size()));

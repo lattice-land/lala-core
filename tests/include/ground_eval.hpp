@@ -122,11 +122,11 @@ inline std::vector<Assignment> small_assignments() {
   return res;
 }
 
-/** `f` and `g` (terms of `arena`) have the same value (as formulas: zero or not) on every assignment where `f` is defined. */
+/** `term` and `g` (terms of `arena`) have the same value (as formulas: zero or not) on every assignment where `term` is defined. */
 template <class Alloc>
-bool same_meaning(const FormulaArena<Alloc>& arena, Term f, Term g, const std::vector<Assignment>& assignments, bool as_formula = true) {
+bool same_meaning(const FormulaArena<Alloc>& arena, Term term, Term g, const std::vector<Assignment>& assignments, bool as_formula = true) {
   for(const auto& a : assignments) {
-    auto vf = ground_eval(arena, f, a);
+    auto vf = ground_eval(arena, term, a);
     if(!vf.has_value()) { continue; }
     auto vg = ground_eval(arena, g, a);
     if(!vg.has_value()) { return false; }

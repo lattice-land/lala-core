@@ -12,32 +12,32 @@ using namespace lala::testing;
 using namespace battery;
 
 namespace {
-  /** `var x:Z, var y:Z, var a:R, var r:R, var b:B, var s:S(Z), var t:S(Z)` and the formula `f`. */
-  T with_decls(const T& f) {
+  /** `var x:Z, var y:Z, var a:R, var r:R, var b:B, var s:S(Z), var t:S(Z)` and the formula `term`. */
+  T with_decls(const T& term) {
     return conj({exists("x", S::Int), exists("y", S::Int), exists("a", S::Real), exists("r", S::Real), exists("b", S::Bool),
-      exists(SymID("s"), S(S::Set, S(S::Int))), exists(SymID("t"), S(S::Set, S(S::Int))), f});
+      exists(SymID("s"), S(S::Set, S(S::Int))), exists(SymID("t"), S(S::Set, S(S::Int))), term});
   }
 
-  /** Run `check` on `f`. */
+  /** Run `check` on `term`. */
   template <class Check>
-  void on(const T& f, Check check) {
-    check(f);
+  void on(const T& term, Check check) {
+    check(term);
   }
 
-  void expect_sort(const T& f, S::Tag tag) {
-    auto s = ta.sort(f);
+  void expect_sort(const T& term, S::Tag tag) {
+    auto s = ta.sort(term);
     ASSERT_TRUE(s.has_value());
     EXPECT_EQ(s->tag, tag);
   }
 
-  void expect_wellformed(const T& f) {
+  void expect_wellformed(const T& term) {
     WFDiagnostic<standard_allocator> diag;
-    bool res = is_wellformed(ta, with_decls(f), VarEnv<standard_allocator>(), diag);
+    bool res = is_wellformed(ta, with_decls(term), VarEnv<standard_allocator>(), diag);
     if(!res) { diag.print(); }
     EXPECT_TRUE(res);
     // The formula held by an arena: the conjunction of its roots.
     Arena arena;
-    set_roots(arena, with_decls(f));
+    set_roots(arena, with_decls(term));
     EXPECT_TRUE(is_wellformed(arena));
   }
 
@@ -56,9 +56,9 @@ namespace {
     return {diag.message, ::testing::internal::GetCapturedStdout()};
   }
 
-  /** `f` is ill-formed, and the diagnostic message contains `msg`; the formula held by an arena (whose roots are the conjuncts of `f`) gives the same diagnostic. */
-  void expect_illformed(const T& f, const std::string& msg, const VarEnv<standard_allocator>& env = VarEnv<standard_allocator>(), bool decls = true) {
-    T g = decls ? with_decls(f) : f;
+  /** `term` is ill-formed, and the diagnostic message contains `msg`; the formula held by an arena (whose roots are the conjuncts of `term`) gives the same diagnostic. */
+  void expect_illformed(const T& term, const std::string& msg, const VarEnv<standard_allocator>& env = VarEnv<standard_allocator>(), bool decls = true) {
+    T g = decls ? with_decls(term) : term;
     auto d1 = diagnostic_of(g, env);
     EXPECT_NE(d1.first.find(msg), std::string::npos) << "message: " << d1.first;
     Arena roots;
@@ -67,14 +67,14 @@ namespace {
     EXPECT_EQ(d1, d2);
   }
 
-  /** `f` simplified by `eval`. */
-  T evaluated(const T& f) {
-    return eval(ta, f);
+  /** `term` simplified by `eval`. */
+  T evaluated(const T& term) {
+    return eval(ta, term);
   }
 
-  /** The negation of `f`, if any. */
-  std::optional<T> negated(const T& f) {
-    auto n = negate(test_arena(), f);
+  /** The negation of `term`, if any. */
+  std::optional<T> negated(const T& term) {
+    auto n = negate(test_arena(), term);
     if(!n.has_value()) {
       return {};
     }
@@ -124,9 +124,9 @@ TEST(SortedSignature, EvalConversions) {
 }
 
 TEST(SortedSignature, Negation) {
-  auto f = negated(binary(var("x"), sig::ZLEQ, var("y")));
-  ASSERT_TRUE(f.has_value());
-  EXPECT_EQ(ta.op((*f)), sig::ZGT);
+  auto term = negated(binary(var("x"), sig::ZLEQ, var("y")));
+  ASSERT_TRUE(term.has_value());
+  EXPECT_EQ(ta.op(*term), sig::ZGT);
   auto g = negated(binary(var("a"), sig::REQ, var("r")));
   ASSERT_TRUE(g.has_value());
   EXPECT_EQ(ta.op((*g)), sig::RNEQ);
@@ -136,18 +136,18 @@ TEST(SortedSignature, Negation) {
 }
 
 namespace {
-  /** The ternary form of `f` (with the declarations `var a:B, var b:B`) contains the unary constraints `expected`, and no reified constraint. */
-  void expect_unary_ternary_form(const T& f, const std::vector<T>& expected) {
+  /** The ternary form of `term` (with the declarations `var a:B, var b:B`) contains the unary constraints `expected`, and no reified constraint. */
+  void expect_unary_ternary_form(const T& term, const std::vector<T>& expected) {
     Arena t;
-    set_roots(t, conj({exists("a", S::Bool), exists("b", S::Bool), f}));
+    set_roots(t, conj({exists("a", S::Bool), exists("b", S::Bool), term}));
     ternarize(t);
-    for(Term r : t.roots()) {
-      EXPECT_FALSE(num_vars(t, r) > 1) << "reified constraint in the ternary form";
+    for(Term root : t.roots()) {
+      EXPECT_FALSE(num_vars(t, root) > 1) << "reified constraint in the ternary form";
     }
     for(const auto& e : expected) {
       bool found = false;
-      for(Term r : t.roots()) {
-        found |= t.equal(r, ta, e);
+      for(Term root : t.roots()) {
+        found |= t.equal(root, ta, e);
       }
       EXPECT_TRUE(found);
     }
@@ -168,8 +168,8 @@ TEST(SortedSignature, TernarizeBooleanToplevel) {
   set_roots(t, binary(exists("x", S::Int), sig::AND, var("x")));
   ternarize(t);
   bool reified = false;
-  for(Term r : t.roots()) {
-    reified |= num_vars(t, r) > 1;
+  for(Term root : t.roots()) {
+    reified |= num_vars(t, root) > 1;
   }
   EXPECT_TRUE(reified);
 }

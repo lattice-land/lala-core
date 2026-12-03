@@ -117,9 +117,9 @@ TEST(ArenaEval, Comparisons) {
 
 TEST(ArenaEval, UnchangedFormulasAreNotCopied) {
   Builder B;
-  Term f = B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZEQ, {B.x, B.op(sig::ZADD, {B.y, B.k(2)})}), B.op(SymID("search"), {B.x})});
+  Term term = B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZEQ, {B.x, B.op(sig::ZADD, {B.y, B.k(2)})}), B.op(SymID("search"), {B.x})});
   size_t bytes = B.a.bytes();
-  EXPECT_EQ(eval(B.a, f), f);
+  EXPECT_EQ(eval(B.a, term), term);
   EXPECT_EQ(B.a.bytes(), bytes);
   // A nested conjunction is merged, hence rebuilt.
   Term g = B.op(sig::AND, {B.b, B.op(sig::AND, {B.op(sig::ZLEQ, {B.x, B.k(3)}), B.op(sig::ZGEQ, {B.x, B.k(0)})})});
@@ -228,20 +228,20 @@ TEST(ArenaAlgorithms, SameMeaning) {
   auto assignments = small_assignments();
   RandomFormulas gen(2026);
   for(int i = 0; i < 300; ++i) {
-    T f = gen.bool_term(4);
+    T term = gen.bool_term(4);
     Arena a;
-    Term r = a.copy_from(ta, f);
-    Term e = eval(a, r);
-    EXPECT_TRUE(same_meaning(a, r, e, assignments)) << "eval";
+    Term copy = a.copy_from(ta, term);
+    Term e = eval(a, copy);
+    EXPECT_TRUE(same_meaning(a, copy, e, assignments)) << "eval";
     battery::vector<Term> extra;
-    Term n = normalize(a, r, extra);
-    EXPECT_TRUE(same_meaning(a, r, n, assignments)) << "normalize";
-    auto neg = negate(a, r);
+    Term n = normalize(a, copy, extra);
+    EXPECT_TRUE(same_meaning(a, copy, n, assignments)) << "normalize";
+    auto neg = negate(a, copy);
     if(neg.has_value()) {
-      EXPECT_TRUE(same_meaning(a, a.make(sig::NOT, {r}), *neg, assignments)) << "negate";
+      EXPECT_TRUE(same_meaning(a, a.make(sig::NOT, {copy}), *neg, assignments)) << "negate";
     }
-    EXPECT_TRUE(same_meaning(a, r, decompose_in_constraint(a, r), assignments)) << "decompose_in";
-    EXPECT_TRUE(same_meaning(a, r, decompose_arith_neq_constraint(a, r), assignments)) << "decompose_neq";
+    EXPECT_TRUE(same_meaning(a, copy, decompose_in_constraint(a, copy), assignments)) << "decompose_in";
+    EXPECT_TRUE(same_meaning(a, copy, decompose_arith_neq_constraint(a, copy), assignments)) << "decompose_neq";
     // The integer terms keep their value.
     T g = gen.int_term(3);
     Term rg = a.copy_from(ta, g);

@@ -16,22 +16,22 @@ namespace {
   /** The symbols of the existential quantifiers among the roots of `a`. */
   std::vector<SymID> declared(const Arena& a) {
     std::vector<SymID> res;
-    for(Term r : a.roots()) {
-      if(a.is_exists(r)) {
-        res.push_back(a.exists_var(r));
+    for(Term root : a.roots()) {
+      if(a.is_exists(root)) {
+        res.push_back(a.exists_var(root));
       }
     }
     return res;
   }
 
-  /** var x, y, z: int; var a, b: bool; and `f`. */
-  T with_decls(const T& f) {
-    return conj({exists("x", S::Int), exists("y", S::Int), exists("z", S::Int), exists("a", S::Bool), exists("b", S::Bool), f});
+  /** var x, y, z: int; var a, b: bool; and `term`. */
+  T with_decls(const T& term) {
+    return conj({exists("x", S::Int), exists("y", S::Int), exists("z", S::Int), exists("a", S::Bool), exists("b", S::Bool), term});
   }
 
-  /** The ternary form of `f` (with `constants` introduced first). */
-  void ternarize_into(Arena& a, const T& f, const std::vector<int>& constants = {}) {
-    set_roots(a, f);
+  /** The ternary form of `term` (with `constants` introduced first). */
+  void ternarize_into(Arena& a, const T& term, const std::vector<int>& constants = {}) {
+    set_roots(a, term);
     ternarize(a, VarEnv<standard_allocator>(), constants);
   }
 
@@ -57,10 +57,10 @@ namespace {
     for(bool changed = true; changed; ) {
       changed = false;
       for(size_t i = 0; i < roots.size(); ++i) {
-        Term r = roots[i];
-        if(!a.is_app_of(r, sig::ZEQ) || a.arity(r) != 2) { continue; }
-        Term lhs = a.child(r, 0);
-        Term rhs = a.child(r, 1);
+        Term root = roots[i];
+        if(!a.is_app_of(root, sig::ZEQ) || a.arity(root) != 2) { continue; }
+        Term lhs = a.child(root, 0);
+        Term rhs = a.child(root, 1);
         if(lhs.is_var() && !env.contains(lhs.var())) {
           auto v = ground_eval(a, rhs, env);
           if(v.has_value()) { env[lhs.var()] = *v; changed = true; }
@@ -100,11 +100,11 @@ namespace {
 /** The temporary variables introduced by the ternarization are anonymous: the only named symbols it creates are the constants `__CONSTANT_k`. */
 TEST(Ternarize, TemporariesAreAnonymous) {
   // x = y + z * w + 5
-  T f = conj({exists("tz_x", S::Int), exists("tz_y", S::Int), exists("tz_z", S::Int), exists("tz_w", S::Int),
+  T term = conj({exists("tz_x", S::Int), exists("tz_y", S::Int), exists("tz_z", S::Int), exists("tz_w", S::Int),
     binary(var("tz_x"), sig::ZEQ, app(sig::ZADD, {var("tz_y"), binary(var("tz_z"), sig::ZMUL, var("tz_w")), z(5)}))});
   size_t first_new_id = SymbolTable::instance().size();
   Arena a;
-  ternarize_into(a, f);
+  ternarize_into(a, term);
   size_t end_id = SymbolTable::instance().size();
   ASSERT_GT(end_id, first_new_id);
   for(size_t id = first_new_id; id < end_id; ++id) {
@@ -118,8 +118,8 @@ TEST(Ternarize, TemporariesAreAnonymous) {
     anonymous += !x.is_named();
   }
   EXPECT_GE(anonymous, 2); // At least `z * w` and one partial sum.
-  for(Term r : a.roots()) {
-    EXPECT_TRUE(is_extended_ternary_form(a, r));
+  for(Term root : a.roots()) {
+    EXPECT_TRUE(is_extended_ternary_form(a, root));
   }
 }
 
@@ -136,10 +136,10 @@ TEST(Ternarize, ConstantVariables) {
 TEST(Ternarize, NoClashWithExistingTemporaries) {
   SymID t0 = SymID::fresh();
   // t0 = x * y * (x + y)
-  T f = conj({exists(t0, S(S::Int)), exists("nc_x", S::Int), exists("nc_y", S::Int),
+  T term = conj({exists(t0, S(S::Int)), exists("nc_x", S::Int), exists("nc_y", S::Int),
     binary(var(t0), sig::ZEQ, app(sig::ZMUL, {var("nc_x"), var("nc_y"), binary(var("nc_x"), sig::ZADD, var("nc_y"))}))});
   Arena a;
-  ternarize_into(a, f);
+  ternarize_into(a, term);
   auto vars = declared(a);
   std::set<int> ids;
   for(SymID x : vars) {
@@ -190,8 +190,8 @@ TEST(Ternarize, Form) {
   for(int i = 0; i < 500; ++i) {
     Arena a;
     ternarize_into(a, with_decls(gen.bool_term(3)), {0, 1, 2});
-    for(Term r : a.roots()) {
-      Term c = r;
+    for(Term root : a.roots()) {
+      Term c = root;
       bool allowed = is_extended_ternary_form(a, c) || (a.is_app(c) && !a.is_builtin(c)) || c.is_bool()
         || (a.is_app(c) && (a.op(c) == sig::MINIMIZE || a.op(c) == sig::MAXIMIZE || a.op(c) == sig::IN))
         || num_vars(a, c) == 0
@@ -215,7 +215,7 @@ TEST(Ternarize, KeepsTheTernaryConstraints) {
   Term ez = a.make_exists(SymID("z"), S(S::Int));
   Term c1 = a.make(sig::ZLEQ, {x, a.make_int(5)});
   Term c2 = a.make(sig::ZEQ, {x, a.make(sig::ZMUL, {y, z})});
-  for(Term r : {ex, ey, ez, c1, c2}) { a.push_root(r); }
+  for(Term root : {ex, ey, ez, c1, c2}) { a.push_root(root); }
   size_t bytes = a.bytes();
   ternarize(a);
   ASSERT_EQ(a.roots().size(), 5);
@@ -277,16 +277,16 @@ TEST(Ternarize, NestedEqualityIsReified) {
 TEST(Ternarize, FalseAtToplevelIsKept) {
   auto assignments = small_assignments();
   for(T body : {boolean(false), z(0), binary(var("x"), sig::ZLEQ, z(1))}) {
-    T f = binary(body, sig::AND, binary(var("y"), sig::ZGEQ, z(0)));
+    T term = binary(body, sig::AND, binary(var("y"), sig::ZGEQ, z(0)));
     Arena a;
-    ternarize_into(a, with_decls(f));
+    ternarize_into(a, with_decls(term));
     bool has_false = false;
     for(size_t i = 0; i < a.roots().size(); ++i) {
       has_false |= a.roots()[i] == Term::boolean(false);
     }
     EXPECT_EQ(has_false, ta.is_false(body));
     for(const auto& sigma : assignments) {
-      auto expected = ground_eval(ta, f, sigma);
+      auto expected = ground_eval(ta, term, sigma);
       auto actual = ternary_form_holds(a, sigma);
       ASSERT_TRUE(expected.has_value() && actual.has_value());
       EXPECT_EQ(*actual, *expected != 0);

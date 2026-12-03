@@ -1110,46 +1110,46 @@ public:
     return res;
   }
 
-  /** A deep copy of the term `r` of `other` (possibly this arena) into this arena. Shared blocks are copied as many times as they occur. */
+  /** A deep copy of the term `term` of `other` (possibly this arena) into this arena. Shared blocks are copied as many times as they occur. */
   template <class Alloc2>
-  Term copy_from(const FormulaArena<Alloc2>& other, Term r) {
-    if(!r.is_block()) {
-      return r;
+  Term copy_from(const FormulaArena<Alloc2>& other, Term term) {
+    if(!term.is_block()) {
+      return term;
     }
-    switch(r.kind()) {
-      case TermKind::BIG_INT: return make_int(other.int_value(r));
-      case TermKind::REAL: return make_real(battery::get<0>(other.real(r)), battery::get<1>(other.real(r)));
-      case TermKind::EXISTS: return make_exists(other.exists_var(r), other.exists_sort(r));
+    switch(term.kind()) {
+      case TermKind::BIG_INT: return make_int(other.int_value(term));
+      case TermKind::REAL: return make_real(battery::get<0>(other.real(term)), battery::get<1>(other.real(term)));
+      case TermKind::EXISTS: return make_exists(other.exists_var(term), other.exists_sort(term));
       case TermKind::SET:
       case TermKind::APP: {
         // The children are read by index: `other` might be this arena, whose buffer can be reallocated by the copies.
-        size_t k = other.children(r).size();
+        size_t k = other.children(term).size();
         battery::vector<Term, allocator_type> copied(get_allocator());
         copied.reserve(k);
         for(size_t i = 0; i < k; ++i) {
-          copied.push_back(copy_from(other, other.child(r, i)));
+          copied.push_back(copy_from(other, other.child(term, i)));
         }
         battery::span<const Term> cs(copied.data(), copied.size());
-        return r.kind() == TermKind::SET ? make_set(cs) : make(other.op(r), cs, false);
+        return term.kind() == TermKind::SET ? make_set(cs) : make(other.op(term), cs, false);
       }
-      default: assert(false); return r;
+      default: assert(false); return term;
     }
   }
 
   /* --- Roots --- */
 
-  /** Add `r` to the conjunction of the roots. If `flatten`, a conjunction `r` is split into several roots. */
-  void push_root(Term r, bool flatten = true) {
-    if(flatten && is_app_of(r, sig::AND)) {
-      size_t first = r.offset() + 2;
-      size_t k = arity(r);
+  /** Add `term` to the conjunction of the roots. If `flatten`, a conjunction `term` is split into several roots. */
+  void push_root(Term term, bool flatten = true) {
+    if(flatten && is_app_of(term, sig::AND)) {
+      size_t first = term.offset() + 2;
+      size_t k = arity(term);
       for(size_t i = 0; i < k; ++i) {
         push_root(words[first + i], true);
       }
     }
     else {
       ensure_capacity(roots_, 1);
-      roots_.push_back(r);
+      roots_.push_back(term);
     }
   }
 
@@ -1160,7 +1160,7 @@ public:
   void set_roots(battery::span<const Term> new_roots) {
     battery::vector<Term, allocator_type> rs(get_allocator());
     rs.reserve(new_roots.size());
-    for(Term r : new_roots) { rs.push_back(r); }
+    for(Term root : new_roots) { rs.push_back(root); }
     roots_ = std::move(rs);
   }
 
@@ -1168,81 +1168,81 @@ public:
 
   /* --- Reading (host and device) --- */
 
-  CUDA BlockHeader header(Term r) const {
-    uint32_t w0 = word(r.offset());
-    return BlockHeader{static_cast<TermKind>(w0 & 7u), w0 >> 3, SymID::from_id(static_cast<int>(word(r.offset() + 1)))};
+  CUDA BlockHeader header(Term term) const {
+    uint32_t w0 = word(term.offset());
+    return BlockHeader{static_cast<TermKind>(w0 & 7u), w0 >> 3, SymID::from_id(static_cast<int>(word(term.offset() + 1)))};
   }
 
-  CUDA bool is_app(Term r) const { return r.kind() == TermKind::APP; }
-  CUDA bool is_app_of(Term r, SymID op) const { return is_app(r) && this->op(r) == op; }
-  CUDA bool is_set(Term r) const { return r.kind() == TermKind::SET; }
-  CUDA bool is_exists(Term r) const { return r.kind() == TermKind::EXISTS; }
-  CUDA bool is_real(Term r) const { return r.kind() == TermKind::REAL; }
+  CUDA bool is_app(Term term) const { return term.kind() == TermKind::APP; }
+  CUDA bool is_app_of(Term term, SymID op) const { return is_app(term) && this->op(term) == op; }
+  CUDA bool is_set(Term term) const { return term.kind() == TermKind::SET; }
+  CUDA bool is_exists(Term term) const { return term.kind() == TermKind::EXISTS; }
+  CUDA bool is_real(Term term) const { return term.kind() == TermKind::REAL; }
   /** Integers, immediate or in a block. */
-  CUDA bool is_int(Term r) const { return r.kind() == TermKind::INT || r.kind() == TermKind::BIG_INT; }
+  CUDA bool is_int(Term term) const { return term.kind() == TermKind::INT || term.kind() == TermKind::BIG_INT; }
 
   /** APP: the number of children. SET: the number of intervals. */
-  CUDA uint32_t arity(Term r) const { return word(r.offset()) >> 3; }
+  CUDA uint32_t arity(Term term) const { return word(term.offset()) >> 3; }
 
   /** APP: the operator. */
-  CUDA SymID op(Term r) const { assert(is_app(r)); return SymID::from_id(static_cast<int>(word(r.offset() + 1))); }
+  CUDA SymID op(Term term) const { assert(is_app(term)); return SymID::from_id(static_cast<int>(word(term.offset() + 1))); }
 
   /** APP: its `n` children. SET: the `2n` bounds of its intervals. */
-  CUDA battery::span<const Term> children(Term r) const {
-    BlockHeader h = header(r);
+  CUDA battery::span<const Term> children(Term term) const {
+    BlockHeader h = header(term);
     assert(h.kind == TermKind::APP || h.kind == TermKind::SET);
     size_t k = h.kind == TermKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
-    return battery::span<const Term>(words.data() + r.offset() + 2, k);
+    return battery::span<const Term>(words.data() + term.offset() + 2, k);
   }
 
-  /** The `i`-th child of the application `r` (or the `i`-th bound of the set `r`). */
-  CUDA Term child(Term r, size_t i) const { return children(r)[i]; }
+  /** The `i`-th child of the application `term` (or the `i`-th bound of the set `term`). */
+  CUDA Term child(Term term, size_t i) const { return children(term)[i]; }
 
-  /** A descendant of `r`: `child(r, i, j, ...)` is `child(child(r, i), j, ...)`, e.g., `child(r, 1, 0)` is the first child of the second child of `r`. */
+  /** A descendant of `term`: `child(term, i, j, ...)` is `child(child(term, i), j, ...)`, e.g., `child(term, 1, 0)` is the first child of the second child of `term`. */
   template <class... Is>
     requires (std::is_integral_v<Is> && ...)
-  CUDA Term child(Term r, size_t i, size_t j, Is... is) const {
-    return child(child(r, i), j, is...);
+  CUDA Term child(Term term, size_t i, size_t j, Is... is) const {
+    return child(child(term, i), j, is...);
   }
 
   /** SET: its intervals. */
-  CUDA SetIntervals set_intervals(Term r) const { assert(is_set(r)); return SetIntervals(children(r)); }
+  CUDA SetIntervals set_intervals(Term term) const { assert(is_set(term)); return SetIntervals(children(term)); }
 
   /** APP: `true` if the operator is a built-in symbol (`sig::`), whose meaning is known. */
-  CUDA bool is_builtin(Term r) const { return is_app(r) && ::lala::is_builtin(op(r)); }
+  CUDA bool is_builtin(Term term) const { return is_app(term) && ::lala::is_builtin(op(term)); }
   /** An application of a built-in symbol to one argument: its callers dispatch on the meaning of the symbol. */
-  CUDA bool is_unary(Term r) const { return is_builtin(r) && arity(r) == 1; }
+  CUDA bool is_unary(Term term) const { return is_builtin(term) && arity(term) == 1; }
   /** An application of a built-in symbol to two arguments: its callers dispatch on the meaning of the symbol. */
-  CUDA bool is_binary(Term r) const { return is_builtin(r) && arity(r) == 2; }
+  CUDA bool is_binary(Term term) const { return is_builtin(term) && arity(term) == 2; }
 
   /** A Boolean, an integer, a real number or a set. */
-  CUDA bool is_constant(Term r) const { return r.is_bool() || is_int(r) || is_real(r) || is_set(r); }
+  CUDA bool is_constant(Term term) const { return term.is_bool() || is_int(term) || is_real(term) || is_set(term); }
   /** `true`, or an integer different from 0. */
-  CUDA bool is_true(Term r) const { return (r.is_bool() && r.boolean()) || (is_int(r) && int_value(r) != 0); }
+  CUDA bool is_true(Term term) const { return (term.is_bool() && term.boolean()) || (is_int(term) && int_value(term) != 0); }
   /** `false`, or the integer 0. */
-  CUDA bool is_false(Term r) const { return (r.is_bool() && !r.boolean()) || (is_int(r) && int_value(r) == 0); }
+  CUDA bool is_false(Term term) const { return (term.is_bool() && !term.boolean()) || (is_int(term) && int_value(term) == 0); }
   /** \pre A Boolean (`false` is 0, `true` is 1) or an integer. */
-  CUDA logic_int to_z(Term r) const {
-    assert(r.is_bool() || is_int(r));
-    return r.is_bool() ? (r.boolean() ? 1 : 0) : int_value(r);
+  CUDA logic_int to_z(Term term) const {
+    assert(term.is_bool() || is_int(term));
+    return term.is_bool() ? (term.boolean() ? 1 : 0) : int_value(term);
   }
 
-  CUDA SymID exists_var(Term r) const { assert(is_exists(r)); return header(r).sym; }
-  CUDA uint32_t exists_sort_code(Term r) const { assert(is_exists(r)); return arity(r); }
-  sort_type exists_sort(Term r) const { return decode_sort(exists_sort_code(r), get_allocator()); }
-  Existential exists(Term r) const { return battery::make_tuple(exists_var(r), exists_sort(r)); }
+  CUDA SymID exists_var(Term term) const { assert(is_exists(term)); return header(term).sym; }
+  CUDA uint32_t exists_sort_code(Term term) const { assert(is_exists(term)); return arity(term); }
+  sort_type exists_sort(Term term) const { return decode_sort(exists_sort_code(term), get_allocator()); }
+  Existential exists(Term term) const { return battery::make_tuple(exists_var(term), exists_sort(term)); }
 
-  /** The sort of the term `r` when it can be determined without an environment: never for a variable or an extended symbol. */
-  std::optional<sort_type> sort(Term r) const {
-    switch(r.kind()) {
+  /** The sort of `term` when it can be determined without an environment: never for a variable or an extended symbol. */
+  std::optional<sort_type> sort(Term term) const {
+    switch(term.kind()) {
       case TermKind::BOOL: return sort_type(sort_type::Bool);
       case TermKind::INT:
       case TermKind::BIG_INT: return sort_type(sort_type::Int);
       case TermKind::REAL: return sort_type(sort_type::Real);
       case TermKind::VAR: return {};
-      case TermKind::EXISTS: return exists_sort(r);
+      case TermKind::EXISTS: return exists_sort(term);
       case TermKind::SET: {
-        for(Term bound : children(r)) {
+        for(Term bound : children(term)) {
           auto subsort = sort(bound);
           if(subsort.has_value()) {
             return sort_type(sort_type::Set, std::move(*subsort), get_allocator());
@@ -1251,16 +1251,16 @@ public:
         return {};
       }
       case TermKind::APP: {
-        SymID f = op(r);
-        if(!::lala::is_builtin(f)) {
+        SymID sym = op(term);
+        if(!::lala::is_builtin(sym)) {
           return {};
         }
-        auto res = result_sort_of<Allocator>(f);
+        auto res = result_sort_of<Allocator>(sym);
         if(res.has_value()) {
           return res;
         }
-        for(size_t i = (f == sig::ITE ? 1 : 0); i < arity(r); ++i) {
-          auto subsort = sort(child(r, i));
+        for(size_t i = (sym == sig::ITE ? 1 : 0); i < arity(term); ++i) {
+          auto subsort = sort(child(term, i));
           if(subsort.has_value()) {
             return subsort;
           }
@@ -1271,22 +1271,22 @@ public:
     return {};
   }
 
-  CUDA logic_int int_value(Term r) const {
-    assert(is_int(r));
-    if(r.is_small_int()) {
-      return r.small_int_value();
+  CUDA logic_int int_value(Term term) const {
+    assert(is_int(term));
+    if(term.is_small_int()) {
+      return term.small_int_value();
     }
-    uint64_t bits = static_cast<uint64_t>(word(r.offset() + 2)) | (static_cast<uint64_t>(word(r.offset() + 3)) << 32);
+    uint64_t bits = static_cast<uint64_t>(word(term.offset() + 2)) | (static_cast<uint64_t>(word(term.offset() + 3)) << 32);
     logic_int v;
     memcpy(&v, &bits, sizeof(v));
     return v;
   }
 
-  CUDA logic_real real(Term r) const {
-    assert(is_real(r));
+  CUDA logic_real real(Term term) const {
+    assert(is_real(term));
     double d[2];
     for(int i = 0; i < 2; ++i) {
-      uint64_t bits = static_cast<uint64_t>(word(r.offset() + 2 + 2*i)) | (static_cast<uint64_t>(word(r.offset() + 3 + 2*i)) << 32);
+      uint64_t bits = static_cast<uint64_t>(word(term.offset() + 2 + 2*i)) | (static_cast<uint64_t>(word(term.offset() + 3 + 2*i)) << 32);
       memcpy(&d[i], &bits, sizeof(double));
     }
     return battery::make_tuple(d[0], d[1]);
@@ -1300,16 +1300,16 @@ public:
   /* --- In-place edits (pre: the block is not shared) --- */
 
   /** Overwrite the children of an application (or the bounds of a set); a child can be replaced by any `Term`. */
-  CUDA battery::span<Term> children_mut(Term r) {
-    BlockHeader h = header(r);
+  CUDA battery::span<Term> children_mut(Term term) {
+    BlockHeader h = header(term);
     assert(h.kind == TermKind::APP || h.kind == TermKind::SET);
     size_t k = h.kind == TermKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
-    return battery::span<Term>(words.data() + r.offset() + 2, k);
+    return battery::span<Term>(words.data() + term.offset() + 2, k);
   }
 
-  CUDA void set_op(Term r, SymID op) {
-    assert(is_app(r) && op.is_valid());
-    words[r.offset() + 1] = Term::from_bits(static_cast<uint32_t>(op.id()));
+  CUDA void set_op(Term term, SymID op) {
+    assert(is_app(term) && op.is_valid());
+    words[term.offset() + 1] = Term::from_bits(static_cast<uint32_t>(op.id()));
   }
 
   /* --- Memory --- */
@@ -1330,18 +1330,18 @@ public:
    * The reachable blocks are copied into a new buffer (Cheney's algorithm), each copied block leaving a forwarding marker in the old buffer. */
   void compact() {
     battery::vector<Term, allocator_type> to(get_allocator());
-    auto forward = [&](Term r) -> Term {
-      if(!r.is_block()) {
-        return r;
+    auto forward = [&](Term term) -> Term {
+      if(!term.is_block()) {
+        return term;
       }
-      size_t o = r.offset();
+      size_t o = term.offset();
       uint32_t w0 = words[o].raw();
       if((w0 & 7u) == FORWARDED) {
         return words[o + 1];
       }
       size_t size = size_of(static_cast<TermKind>(w0 & 7u), w0 >> 3);
       ensure_capacity(to, size);
-      Term moved = Term::block(r.kind(), to.size());
+      Term moved = Term::block(term.kind(), to.size());
       for(size_t i = 0; i < size; ++i) {
         to.push_back(words[o + i]);
       }
@@ -1360,8 +1360,8 @@ public:
       if(k == TermKind::APP || k == TermKind::SET) {
         size_t num_children = k == TermKind::SET ? 2 * static_cast<size_t>(n) : n;
         for(size_t j = 0; j < num_children; ++j) {
-          Term f = forward(to[scan + 2 + j]);
-          to[scan + 2 + j] = f;
+          Term term = forward(to[scan + 2 + j]);
+          to[scan + 2 + j] = term;
         }
       }
       scan += size_of(k, n);
@@ -1409,24 +1409,24 @@ public:
 
   bool equal(Term a, Term b) const { return equal(a, *this, b); }
 
-  /** Print `r` (prefixed by `% ` if `top_level`, as a comment in the output of a solver). */
-  void print(Term r, bool top_level = false) const {
+  /** Print `term` (prefixed by `% ` if `top_level`, as a comment in the output of a solver). */
+  void print(Term term, bool top_level = false) const {
     if(top_level) {
       printf("%% ");
     }
-    switch(r.kind()) {
-      case TermKind::BOOL: printf("%s", r.boolean() ? "true" : "false"); break;
-      case TermKind::INT: printf("%lld", r.small_int_value()); break;
-      case TermKind::VAR: r.var().print(); break;
-      case TermKind::BIG_INT: printf("%lld", int_value(r)); break;
+    switch(term.kind()) {
+      case TermKind::BOOL: printf("%s", term.boolean() ? "true" : "false"); break;
+      case TermKind::INT: printf("%lld", term.small_int_value()); break;
+      case TermKind::VAR: term.var().print(); break;
+      case TermKind::BIG_INT: printf("%lld", int_value(term)); break;
       case TermKind::REAL: {
-        auto [lb, ub] = real(r);
+        auto [lb, ub] = real(term);
         if(lb == ub) { printf("%.50lf", lb); }
         else { printf("[%.50lf..%.50lf]", lb, ub); }
         break;
       }
       case TermKind::SET: {
-        auto bounds = children(r);
+        auto bounds = children(term);
         printf("{");
         for(size_t i = 0; i < bounds.size(); i += 2) {
           if(equal(bounds[i], bounds[i + 1])) {
@@ -1448,12 +1448,12 @@ public:
       }
       case TermKind::EXISTS: {
         printf("var ");
-        exists_var(r).print();
+        exists_var(term).print();
         printf(":");
-        exists_sort(r).print();
+        exists_sort(term).print();
         break;
       }
-      case TermKind::APP: print_app(r, top_level); break;
+      case TermKind::APP: print_app(term, top_level); break;
     }
   }
 
@@ -1488,9 +1488,9 @@ private:
     }
   }
 
-  void print_app(Term r, bool top_level) const {
-    SymID op = this->op(r);
-    auto cs = children(r);
+  void print_app(Term term, bool top_level) const {
+    SymID op = this->op(term);
+    auto cs = children(term);
     if(cs.size() == 0) {
       print_op(op);
       return;

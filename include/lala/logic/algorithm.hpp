@@ -12,42 +12,42 @@ namespace lala {
 
 /* The read-only functions take the arena of the formula and the formula, a `Term` of this arena. */
 
-/** \return `true` if the formula `f` has the shape `variable <sig> constant`. */
+/** \return `true` if the formula `term` has the shape `variable <sig> constant`. */
 template <class Alloc>
-CUDA NI bool is_v_op_constant(const FormulaArena<Alloc>& arena, Term f, SymID sig) {
-  return arena.is_app(f)
-    && arena.op(f) == sig
-    && arena.child(f, 0).is_var()
-    && arena.is_constant(arena.child(f, 1));
+CUDA NI bool is_v_op_constant(const FormulaArena<Alloc>& arena, Term term, SymID sig) {
+  return arena.is_app(term)
+    && arena.op(term) == sig
+    && arena.child(term, 0).is_var()
+    && arena.is_constant(arena.child(term, 1));
 }
 
-/** \return `true` if the formula `f` has the shape `variable op integer constant`, e.g., `x < 4`. */
+/** \return `true` if the formula `term` has the shape `variable op integer constant`, e.g., `x < 4`. */
 template <class Alloc>
-CUDA NI bool is_v_op_z(const FormulaArena<Alloc>& arena, Term f, SymID sig) {
-  return arena.is_app(f)
-    && arena.op(f) == sig
-    && arena.child(f, 0).is_var()
-    && arena.is_int(arena.child(f, 1));
+CUDA NI bool is_v_op_z(const FormulaArena<Alloc>& arena, Term term, SymID sig) {
+  return arena.is_app(term)
+    && arena.op(term) == sig
+    && arena.child(term, 0).is_var()
+    && arena.is_int(arena.child(term, 1));
 }
 
-/** \return `true` if the formula `f` has the shape `variable = variable` (integer, real or polymorphic equality) or `variable <=> variable`. */
+/** \return `true` if the formula `term` has the shape `variable = variable` (integer, real or polymorphic equality) or `variable <=> variable`. */
 template <class Alloc>
-CUDA NI bool is_var_equality(const FormulaArena<Alloc>& arena, Term f) {
-  return arena.is_app(f)
-    && (arena.op(f) == sig::ZEQ || arena.op(f) == sig::REQ || arena.op(f) == sig::EQ || arena.op(f) == sig::EQUIV)
-    && arena.child(f, 0).is_var()
-    && arena.child(f, 1).is_var();
+CUDA NI bool is_var_equality(const FormulaArena<Alloc>& arena, Term term) {
+  return arena.is_app(term)
+    && (arena.op(term) == sig::ZEQ || arena.op(term) == sig::REQ || arena.op(term) == sig::EQ || arena.op(term) == sig::EQUIV)
+    && arena.child(term, 0).is_var()
+    && arena.child(term, 1).is_var();
 }
 
-/** Instantiates the polymorphic comparison `op` (`sig::EQ`, `sig::NEQ`, `sig::LEQ`, `sig::GEQ`, `sig::LT` or `sig::GT`) at the sort of `f`, as given by `arena.sort(f)`:
+/** Instantiates the polymorphic comparison `op` (`sig::EQ`, `sig::NEQ`, `sig::LEQ`, `sig::GEQ`, `sig::LT` or `sig::GT`) at the sort of `term`, as given by `arena.sort(f)`:
  * - Real numbers: the `R*` comparison (e.g., `sig::RLEQ`).
  * - Sets: `op` itself, since the polymorphic comparisons are the lexicographic order on sets, which has no monomorphic symbol. The inclusion order is `sig::SUBSETEQ`, `sig::SUPSETEQ`, etc.
  * - Otherwise: the `Z*` comparison (e.g., `sig::ZLEQ`). This covers integers, Booleans, and the formulas whose sort cannot be recovered without an environment (e.g., variables).
  */
 template <class Alloc>
-CUDA SymID instantiate_op(const FormulaArena<Alloc>& arena, SymID op, Term f) {
+CUDA SymID instantiate_op(const FormulaArena<Alloc>& arena, SymID op, Term term) {
   assert(is_polymorphic_comparison(op));
-  auto sort = arena.sort(f);
+  auto sort = arena.sort(term);
   if(sort.has_value() && sort->is_set()) {
     return op;
   }
@@ -98,15 +98,15 @@ CUDA NI SymID eq_of_decl(const FormulaArena<Alloc>& arena, Term decl) {
 }
 
 namespace impl {
-  /** The first variable or quantifier of `f`, in depth-first order. */
+  /** The first variable or quantifier of `term`, in depth-first order. */
   template <class Alloc>
-  CUDA NI std::optional<Term> first_var(const FormulaArena<Alloc>& arena, Term f) {
-    switch(f.kind()) {
+  CUDA NI std::optional<Term> first_var(const FormulaArena<Alloc>& arena, Term term) {
+    switch(term.kind()) {
       case TermKind::EXISTS:
       case TermKind::VAR:
-        return f;
+        return term;
       case TermKind::APP: {
-        for(Term c : arena.children(f)) {
+        for(Term c : arena.children(term)) {
           auto v = first_var(arena, c);
           if(v.has_value()) {
             return v;
@@ -119,53 +119,53 @@ namespace impl {
   }
 
   template <class Alloc>
-  CUDA NI int num_vars_in_app(const FormulaArena<Alloc>& arena, Term f) {
+  CUDA NI int num_vars_in_app(const FormulaArena<Alloc>& arena, Term term) {
     int total = 0;
-    for(Term c : arena.children(f)) {
+    for(Term c : arena.children(term)) {
       total += num_vars(arena, c);
     }
     return total;
   }
 
   template <class Alloc>
-  CUDA NI int num_qf_vars(const FormulaArena<Alloc>& arena, Term f);
+  CUDA NI int num_qf_vars(const FormulaArena<Alloc>& arena, Term term);
 
   template <class Alloc>
-  CUDA NI int num_qf_vars_in_app(const FormulaArena<Alloc>& arena, Term f) {
+  CUDA NI int num_qf_vars_in_app(const FormulaArena<Alloc>& arena, Term term) {
     int total = 0;
-    for(Term c : arena.children(f)) {
+    for(Term c : arena.children(term)) {
       total += num_qf_vars(arena, c);
     }
     return total;
   }
 
   template <class Alloc>
-  CUDA NI int num_qf_vars(const FormulaArena<Alloc>& arena, Term f) {
-    switch(f.kind()) {
+  CUDA NI int num_qf_vars(const FormulaArena<Alloc>& arena, Term term) {
+    switch(term.kind()) {
       case TermKind::EXISTS: return 1;
-      case TermKind::APP: return num_qf_vars_in_app(arena, f);
+      case TermKind::APP: return num_qf_vars_in_app(arena, term);
       default: return 0;
     }
   }
 
   template <class Alloc>
-  CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Term f, int nvars, int& count);
+  CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Term term, int nvars, int& count);
 
   /** \return `true` if `num_vars(arena, f) == nvars`, `false` otherwise. */
   template <class Alloc>
-  CUDA NI bool has_n_vars(const FormulaArena<Alloc>& arena, Term f, int nvars, int& count) {
-    switch(f.kind()) {
+  CUDA NI bool has_n_vars(const FormulaArena<Alloc>& arena, Term term, int nvars, int& count) {
+    switch(term.kind()) {
       case TermKind::EXISTS:
       case TermKind::VAR:
         return ++count == nvars;
-      case TermKind::APP: return has_n_vars_in_app(arena, f, nvars, count);
+      case TermKind::APP: return has_n_vars_in_app(arena, term, nvars, count);
       default: return count == nvars;
     }
   }
 
   template <class Alloc>
-  CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Term f, int nvars, int& count) {
-    for(Term c : arena.children(f)) {
+  CUDA NI bool has_n_vars_in_app(const FormulaArena<Alloc>& arena, Term term, int nvars, int& count) {
+    for(Term c : arena.children(term)) {
       has_n_vars(arena, c, nvars, count);
       if(count > nvars) {
         return false;
@@ -177,48 +177,48 @@ namespace impl {
 
 /** \return The first variable or quantifier occurring in the formula (in depth-first order), or the formula itself if it does not contain a variable. */
 template <class Alloc>
-CUDA Term var_in(const FormulaArena<Alloc>& arena, Term f) {
-  auto v = impl::first_var(arena, f);
-  return v.has_value() ? *v : f;
+CUDA Term var_in(const FormulaArena<Alloc>& arena, Term term) {
+  auto v = impl::first_var(arena, term);
+  return v.has_value() ? *v : term;
 }
 
-/** \return The number of variables occurring in the formula `f` including existential quantifiers and logical variables.
+/** \return The number of variables occurring in the formula `term` including existential quantifiers and logical variables.
  * Each occurrence of a variable is added up (duplicates are counted). */
 template <class Alloc>
-CUDA NI int num_vars(const FormulaArena<Alloc>& arena, Term f)
+CUDA NI int num_vars(const FormulaArena<Alloc>& arena, Term term)
 {
-  switch(f.kind()) {
+  switch(term.kind()) {
     case TermKind::EXISTS:
     case TermKind::VAR:
       return 1;
-    case TermKind::APP: return impl::num_vars_in_app(arena, f);
+    case TermKind::APP: return impl::num_vars_in_app(arena, term);
     default: return 0;
   }
 }
 
 /** \return The number of existential quantifiers. */
 template <class Alloc>
-CUDA size_t num_quantified_vars(const FormulaArena<Alloc>& arena, Term f) {
-  return impl::num_qf_vars(arena, f);
+CUDA size_t num_quantified_vars(const FormulaArena<Alloc>& arena, Term term) {
+  return impl::num_qf_vars(arena, term);
 }
 
 /** \return `true` if `num_vars(arena, f) == 1`, `false` otherwise. */
 template <class Alloc>
-CUDA NI bool has_one_var(const FormulaArena<Alloc>& arena, Term f)
+CUDA NI bool has_one_var(const FormulaArena<Alloc>& arena, Term term)
 {
   int count = 0;
-  return impl::has_n_vars(arena, f, 1, count);
+  return impl::has_n_vars(arena, term, 1, count);
 }
 
 template <class Alloc>
-CUDA size_t num_constraints(const FormulaArena<Alloc>& arena, Term f)
+CUDA size_t num_constraints(const FormulaArena<Alloc>& arena, Term term)
 {
-  switch(f.kind()) {
+  switch(term.kind()) {
     case TermKind::EXISTS: return 0;
     case TermKind::APP: {
-      if(arena.op(f) == sig::AND) {
+      if(arena.op(term) == sig::AND) {
         int total = 0;
-        for(Term c : arena.children(f)) {
+        for(Term c : arena.children(term)) {
           total += num_constraints(arena, c);
         }
         return total;
@@ -230,16 +230,16 @@ CUDA size_t num_constraints(const FormulaArena<Alloc>& arena, Term f)
 
 /** We ignore all constraints not in ternary form. */
 template <class Alloc>
-CUDA size_t num_tcn_constraints(const FormulaArena<Alloc>& arena, Term f)
+CUDA size_t num_tcn_constraints(const FormulaArena<Alloc>& arena, Term term)
 {
-  if(is_tnf(arena, f)) {
+  if(is_tnf(arena, term)) {
     return 1;
   }
-  switch(f.kind()) {
+  switch(term.kind()) {
     case TermKind::APP: {
-      if(arena.op(f) == sig::AND) {
+      if(arena.op(term) == sig::AND) {
         int total = 0;
-        for(Term c : arena.children(f)) {
+        for(Term c : arena.children(term)) {
           total += num_tcn_constraints(arena, c);
         }
         return total;
@@ -276,27 +276,27 @@ CUDA inline SymID negate_arithmetic_comparison(SymID sig) {
 
 /** An application of a logical connector (`sig::AND`, `sig::OR`, `sig::IMPLY`, `sig::EQUIV`, `sig::NOT`, `sig::XOR`). */
 template <class Alloc>
-CUDA NI bool is_logical(const FormulaArena<Alloc>& arena, Term f) {
-  return arena.is_app(f) && is_logical(arena.op(f));
+CUDA NI bool is_logical(const FormulaArena<Alloc>& arena, Term term) {
+  return arena.is_app(term) && is_logical(arena.op(term));
 }
 
 /** An application of a predicate (comparisons, set membership and inclusions). */
 template <class Alloc>
-CUDA NI bool is_predicate(const FormulaArena<Alloc>& arena, Term f) {
-  return arena.is_app(f) && is_predicate(arena.op(f));
+CUDA NI bool is_predicate(const FormulaArena<Alloc>& arena, Term term) {
+  return arena.is_app(term) && is_predicate(arena.op(term));
 }
 
 /** True for the integer and real comparisons <=, <, >, >=, =, != */
 template <class Alloc>
-CUDA NI bool is_arithmetic_comparison(const FormulaArena<Alloc>& arena, Term f) {
-  return arena.is_app(f) && is_arithmetic_comparison(arena.op(f));
+CUDA NI bool is_arithmetic_comparison(const FormulaArena<Alloc>& arena, Term term) {
+  return arena.is_app(term) && is_arithmetic_comparison(arena.op(term));
 }
 
 /** True for the polymorphic operators =, != and the operators subset, subseteq, supset, supseteq */
 template <class Alloc>
-CUDA NI bool is_set_comparison(const FormulaArena<Alloc>& arena, Term f) {
- if(arena.is_app(f)) {
-    switch(arena.op(f)) {
+CUDA NI bool is_set_comparison(const FormulaArena<Alloc>& arena, Term term) {
+ if(arena.is_app(term)) {
+    switch(arena.op(term)) {
       case sig::EQ:
       case sig::NEQ:
       case sig::SUBSET:
@@ -312,12 +312,12 @@ CUDA NI bool is_set_comparison(const FormulaArena<Alloc>& arena, Term f) {
 
 /** True for the (integer, real and polymorphic) operators <=, <, >, >=, =, != and for subset, subseteq, supset, supseteq */
 template <class Alloc>
-CUDA NI bool is_comparison(const FormulaArena<Alloc>& arena, Term f) {
-  if(arena.is_app(f)) {
-    if(is_arithmetic_comparison(arena.op(f)) || is_polymorphic_comparison(arena.op(f))) {
+CUDA NI bool is_comparison(const FormulaArena<Alloc>& arena, Term term) {
+  if(arena.is_app(term)) {
+    if(is_arithmetic_comparison(arena.op(term)) || is_polymorphic_comparison(arena.op(term))) {
       return true;
     }
-    switch(arena.op(f)) {
+    switch(arena.op(term)) {
       case sig::SUBSET:
       case sig::SUBSETEQ:
       case sig::SUPSET:
@@ -362,13 +362,13 @@ CUDA NI inline SymID converse_comparison(SymID sig) {
 }
 
 template <class Alloc>
-std::optional<SymID> find_maximize_var(const FormulaArena<Alloc>& arena, Term f) {
-  if(arena.is_app(f)) {
-    if(arena.op(f) == sig::MAXIMIZE && arena.child(f, 0).is_var()) {
-      return {arena.child(f, 0).var()};
+std::optional<SymID> find_maximize_var(const FormulaArena<Alloc>& arena, Term term) {
+  if(arena.is_app(term)) {
+    if(arena.op(term) == sig::MAXIMIZE && arena.child(term, 0).is_var()) {
+      return {arena.child(term, 0).var()};
     }
-    else if(arena.op(f) == sig::AND) {
-      for(Term c : arena.children(f)) {
+    else if(arena.op(term) == sig::AND) {
+      for(Term c : arena.children(term)) {
         auto res = find_maximize_var(arena, c);
         if(res.has_value()) {
           return res;
@@ -380,14 +380,14 @@ std::optional<SymID> find_maximize_var(const FormulaArena<Alloc>& arena, Term f)
 }
 
 template <class Alloc>
-std::optional<typename FormulaArena<Alloc>::Existential> find_existential_of(const FormulaArena<Alloc>& arena, Term f, const SymID& var) {
-  if(arena.is_exists(f)) {
-    if(arena.exists_var(f) == var) {
-      return {arena.exists(f)};
+std::optional<typename FormulaArena<Alloc>::Existential> find_existential_of(const FormulaArena<Alloc>& arena, Term term, const SymID& var) {
+  if(arena.is_exists(term)) {
+    if(arena.exists_var(term) == var) {
+      return {arena.exists(term)};
     }
   }
-  else if(arena.is_app_of(f, sig::AND)) {
-    for(Term c : arena.children(f)) {
+  else if(arena.is_app_of(term, sig::AND)) {
+    for(Term c : arena.children(term)) {
       auto res = find_existential_of(arena, c, var);
       if(res.has_value()) {
         return res;
@@ -428,23 +428,23 @@ struct FormulaStatistics {
 };
 
 template <class Alloc>
-size_t analyze_formula(const FormulaArena<Alloc>& arena, Term f, FormulaStatistics& stats, bool reified_context) {
-  switch(f.kind()) {
+size_t analyze_formula(const FormulaArena<Alloc>& arena, Term term, FormulaStatistics& stats, bool reified_context) {
+  switch(term.kind()) {
     case TermKind::EXISTS: {
       stats.num_vars++;
       return 0;
     }
     case TermKind::VAR: {
-      stats.vars_occurrences[f.var()] += 1;
+      stats.vars_occurrences[term.var()] += 1;
       return 1;
     }
     case TermKind::APP: {
       // Extended symbols (e.g., search annotations) are not constraints.
-      if(!arena.is_builtin(f)) {
+      if(!arena.is_builtin(term)) {
         return 0;
       }
-      SymID op = arena.op(f);
-      auto children = arena.children(f);
+      SymID op = arena.op(term);
+      auto children = arena.children(term);
       if(!reified_context) {
         if(op == sig::AND) {
           size_t occ_vars = 0;
@@ -454,7 +454,7 @@ size_t analyze_formula(const FormulaArena<Alloc>& arena, Term f, FormulaStatisti
           return occ_vars;
         }
         // We ignore top-level unary constraints.
-        else if(has_one_var(arena, f)) {
+        else if(has_one_var(arena, term)) {
           return 0;
         }
       }
@@ -477,9 +477,9 @@ size_t analyze_formula(const FormulaArena<Alloc>& arena, Term f, FormulaStatisti
 }
 
 template <class Alloc>
-FormulaStatistics analyze_formula(const FormulaArena<Alloc>& arena, Term f) {
+FormulaStatistics analyze_formula(const FormulaArena<Alloc>& arena, Term term) {
   FormulaStatistics stats;
-  stats.num_var_occurrences = analyze_formula(arena, f, stats, false);
+  stats.num_var_occurrences = analyze_formula(arena, term, stats, false);
   for(const auto& [var, occ] : stats.vars_occurrences) {
     stats.histogram_vars_degree[occ] += 1;
   }
@@ -520,8 +520,8 @@ namespace impl {
   }
 
   template <class Alloc>
-  battery::vector<Term, Alloc> copy_children(const FormulaArena<Alloc>& arena, Term r) {
-    auto cs = arena.children(r);
+  battery::vector<Term, Alloc> copy_children(const FormulaArena<Alloc>& arena, Term term) {
+    auto cs = arena.children(term);
     battery::vector<Term, Alloc> res(arena.get_allocator());
     res.reserve(cs.size());
     for(size_t i = 0; i < cs.size(); ++i) {
@@ -531,8 +531,8 @@ namespace impl {
   }
 
   template <class Alloc>
-  bool is_bz(const FormulaArena<Alloc>& arena, Term r) {
-    return r.is_bool() || arena.is_int(r);
+  bool is_bz(const FormulaArena<Alloc>& arena, Term term) {
+    return term.is_bool() || arena.is_int(term);
   }
 
 
@@ -540,8 +540,8 @@ namespace impl {
 
 
   template <class Alloc>
-  bool is_app_n(const FormulaArena<Alloc>& arena, Term r, SymID sig, size_t n) {
-    return arena.is_app_of(r, sig) && arena.arity(r) == n;
+  bool is_app_n(const FormulaArena<Alloc>& arena, Term term, SymID sig, size_t n) {
+    return arena.is_app_of(term, sig) && arena.arity(term) == n;
   }
 
   template <class Alloc>
@@ -562,16 +562,16 @@ Term make_v_op_z(FormulaArena<Alloc>& arena, SymID v, SymID sig, logic_int z) {
 }
 
 template <class Alloc>
-std::optional<Term> negate(FormulaArena<Alloc>& arena, Term f);
+std::optional<Term> negate(FormulaArena<Alloc>& arena, Term term);
 
 /** not(f1 \/ ... \/ fn) --> not(f1) /\ ... /\ not(fn), and dually. */
 template <class Alloc>
-std::optional<Term> de_morgan_law(FormulaArena<Alloc>& arena, SymID sig_neg, Term f) {
-  size_t n = arena.arity(f);
+std::optional<Term> de_morgan_law(FormulaArena<Alloc>& arena, SymID sig_neg, Term term) {
+  size_t n = arena.arity(term);
   battery::vector<Term, Alloc> negs(arena.get_allocator());
   negs.reserve(n);
   for(size_t i = 0; i < n; ++i) {
-    auto neg_i = negate(arena, arena.child(f, i));
+    auto neg_i = negate(arena, arena.child(term, i));
     if(!neg_i.has_value()) {
       return {};
     }
@@ -581,11 +581,11 @@ std::optional<Term> de_morgan_law(FormulaArena<Alloc>& arena, SymID sig_neg, Ter
 }
 
 template <class Alloc>
-std::optional<Term> negate_eq(FormulaArena<Alloc>& arena, Term f) {
-  assert(arena.arity(f) == 2);
-  SymID sig = arena.op(f);
-  Term l = arena.child(f, 0);
-  Term r = arena.child(f, 1);
+std::optional<Term> negate_eq(FormulaArena<Alloc>& arena, Term term) {
+  assert(arena.arity(term) == 2);
+  SymID sig = arena.op(term);
+  Term l = arena.child(term, 0);
+  Term r = arena.child(term, 1);
   if(l.is_bool()) {
     return arena.make(sig, {Term::boolean(!l.boolean()), r});
   }
@@ -596,27 +596,27 @@ std::optional<Term> negate_eq(FormulaArena<Alloc>& arena, Term f) {
 }
 
 template <class Alloc>
-std::optional<Term> negate(FormulaArena<Alloc>& arena, Term f) {
-  if(arena.is_true(f)) {
+std::optional<Term> negate(FormulaArena<Alloc>& arena, Term term) {
+  if(arena.is_true(term)) {
     return Term::boolean(false);
   }
-  else if(arena.is_false(f)) {
+  else if(arena.is_false(term)) {
     return Term::boolean(true);
   }
-  else if(f.is_var()) {
-    return arena.make(sig::NOT, {f});
+  else if(term.is_var()) {
+    return arena.make(sig::NOT, {term});
   }
-  else if(arena.is_app(f) && is_builtin(arena.op(f))) {
-    SymID sig = arena.op(f);
+  else if(arena.is_app(term) && is_builtin(arena.op(term))) {
+    SymID sig = arena.op(term);
     switch(sig) {
-      case sig::NOT: return arena.child(f, 0);
+      case sig::NOT: return arena.child(term, 0);
       case sig::ZEQ:
       case sig::REQ:
-      case sig::EQ: return negate_eq(arena, f);
+      case sig::EQ: return negate_eq(arena, term);
       case sig::ZNEQ: case sig::ZLEQ: case sig::ZGEQ: case sig::ZLT: case sig::ZGT:
       case sig::RNEQ: case sig::RLEQ: case sig::RGEQ: case sig::RLT: case sig::RGT:
       case sig::NEQ: case sig::LEQ: case sig::GEQ: case sig::LT: case sig::GT: {
-        auto cs = impl::copy_children(arena, f);
+        auto cs = impl::copy_children(arena, term);
         return arena.make(negate_arithmetic_comparison(sig), battery::span<const Term>(cs.data(), cs.size()));
       }
       case sig::SUBSET:
@@ -624,11 +624,11 @@ std::optional<Term> negate(FormulaArena<Alloc>& arena, Term f) {
       case sig::SUPSET:
       case sig::SUPSETEQ:
       case sig::IN:
-        return arena.make(sig::NOT, {f});
+        return arena.make(sig::NOT, {term});
       case sig::AND:
-        return de_morgan_law(arena, sig::OR, f);
+        return de_morgan_law(arena, sig::OR, term);
       case sig::OR:
-        return de_morgan_law(arena, sig::AND, f);
+        return de_morgan_law(arena, sig::AND, term);
       default:
         return {};
     }
@@ -854,27 +854,27 @@ namespace impl {
   }
 }
 
-/** Syntactic simplification of `f`, bottom-up: each application of a built-in symbol is evaluated on its simplified children (see `impl::eval_app`). */
+/** Syntactic simplification of `term`, bottom-up: each application of a built-in symbol is evaluated on its simplified children (see `impl::eval_app`). */
 template <class Alloc>
-Term eval(FormulaArena<Alloc>& arena, Term f) {
-  if(!arena.is_app(f)) {
-    return f;
+Term eval(FormulaArena<Alloc>& arena, Term term) {
+  if(!arena.is_app(term)) {
+    return term;
   }
-  size_t n = arena.arity(f);
+  size_t n = arena.arity(term);
   battery::vector<Term, Alloc> cs(arena.get_allocator());
   cs.reserve(n);
   bool changed = false;
   for(size_t i = 0; i < n; ++i) {
-    Term c = arena.child(f, i);
+    Term c = arena.child(term, i);
     Term e = eval(arena, c);
     changed |= e != c;
     cs.push_back(e);
   }
-  SymID op = arena.op(f);
+  SymID op = arena.op(term);
   if(!is_builtin(op)) {
-    return changed ? arena.make(op, battery::span<const Term>(cs.data(), cs.size()), false) : f;
+    return changed ? arena.make(op, battery::span<const Term>(cs.data(), cs.size()), false) : term;
   }
-  return impl::eval_app(arena, op, cs, changed ? std::optional<Term>() : std::optional<Term>(f));
+  return impl::eval_app(arena, op, cs, changed ? std::optional<Term>() : std::optional<Term>(term));
 }
 
 namespace impl {
@@ -920,60 +920,60 @@ void eval(FormulaArena<Alloc>& arena) {
  *
  * To avoid traversing several times the formula, `normalize` also collects the "extra logical" formulas (extended symbols, `sig::MINIMIZE`, `sig::MAXIMIZE`) met at the top of the conjunctions, in `extra`. */
 template <class Alloc, class Alloc2>
-Term normalize(FormulaArena<Alloc>& arena, Term f, battery::vector<Term, Alloc2>& extra, bool collect = true) {
-  if(!arena.is_app(f)) {
-    return f;
+Term normalize(FormulaArena<Alloc>& arena, Term term, battery::vector<Term, Alloc2>& extra, bool collect = true) {
+  if(!arena.is_app(term)) {
+    return term;
   }
-  SymID op = arena.op(f);
+  SymID op = arena.op(term);
   if(!is_builtin(op)) {
-    if(collect) { extra.push_back(f); }
-    return f;
+    if(collect) { extra.push_back(term); }
+    return term;
   }
   SymID sig = op;
   if(collect && (sig == sig::MINIMIZE || sig == sig::MAXIMIZE)) {
-    extra.push_back(f);
+    extra.push_back(term);
   }
-  size_t n = arena.arity(f);
+  size_t n = arena.arity(term);
   if(sig == sig::NOT) {
     assert(n == 1);
-    Term c = arena.child(f, 0);
+    Term c = arena.child(term, 0);
     if(c.is_var()) {
       return arena.make(sig::ZEQ, {c, arena.make_int(0)});
     }
     Term fi = normalize(arena, c, extra, false);
     auto not_f = negate(arena, fi);
-    if(not_f.has_value() && !arena.equal(*not_f, f)) {
+    if(not_f.has_value() && !arena.equal(*not_f, term)) {
       return normalize(arena, *not_f, extra, false);
     }
-    return fi == c ? f : arena.make(sig::NOT, {fi});
+    return fi == c ? term : arena.make(sig::NOT, {fi});
   }
-  if(n == 2 && is_comparison(arena, f) && arena.is_constant(arena.child(f, 0))) {
-    Term k = arena.child(f, 0);
-    Term r = normalize(arena, arena.child(f, 1), extra, false);
+  if(n == 2 && is_comparison(arena, term) && arena.is_constant(arena.child(term, 0))) {
+    Term k = arena.child(term, 0);
+    Term r = normalize(arena, arena.child(term, 1), extra, false);
     return arena.make(converse_comparison(sig), {r, k});
   }
-  else if(n == 2 && is_comparison(arena, f) && !arena.child(f, 0).is_var() && arena.child(f, 1).is_var()) {
-    Term v = arena.child(f, 1);
-    Term l = normalize(arena, arena.child(f, 0), extra, false);
+  else if(n == 2 && is_comparison(arena, term) && !arena.child(term, 0).is_var() && arena.child(term, 1).is_var()) {
+    Term v = arena.child(term, 1);
+    Term l = normalize(arena, arena.child(term, 0), extra, false);
     return arena.make(converse_comparison(sig), {v, l});
   }
-  else if(n == 2 && sig == sig::IN && arena.is_set(arena.child(f, 1)) && arena.arity(arena.child(f, 1)) == 1
-    && arena.equal(arena.child(arena.child(f, 1), 0), arena.child(arena.child(f, 1), 1)))
+  else if(n == 2 && sig == sig::IN && arena.is_set(arena.child(term, 1)) && arena.arity(arena.child(term, 1)) == 1
+    && arena.equal(arena.child(arena.child(term, 1), 0), arena.child(arena.child(term, 1), 1)))
   {
-    Term x = arena.child(f, 0);
-    Term v = arena.child(arena.child(f, 1), 0);
+    Term x = arena.child(term, 0);
+    Term v = arena.child(arena.child(term, 1), 0);
     return arena.make(instantiate_op(arena, sig::EQ, v), {x, v});
   }
   battery::vector<Term, Alloc> cs(arena.get_allocator());
   cs.reserve(n);
   bool changed = false;
   for(size_t i = 0; i < n; ++i) {
-    Term c = arena.child(f, i);
-    Term r = normalize(arena, c, extra, collect && sig == sig::AND);
-    changed |= r != c;
-    cs.push_back(r);
+    Term c = arena.child(term, i);
+    Term normalized = normalize(arena, c, extra, collect && sig == sig::AND);
+    changed |= normalized != c;
+    cs.push_back(normalized);
   }
-  return impl::make_or_reuse(arena, sig, cs, changed ? std::optional<Term>() : std::optional<Term>(f));
+  return impl::make_or_reuse(arena, sig, cs, changed ? std::optional<Term>() : std::optional<Term>(term));
 }
 
 /** The stage `normalize`: normalize each root of `arena` in place, and collect the extra-logical roots in `extra`. */
@@ -991,26 +991,26 @@ void normalize(FormulaArena<Alloc>& arena, battery::vector<Term, Alloc2>& extra)
 }
 
 namespace impl {
-  /** The interval `[l..u]` of a set as a constraint on `f`. */
+  /** The interval `[l..u]` of a set as a constraint on `term`. */
   template <class Alloc>
-  Term itv_to_formula(FormulaArena<Alloc>& arena, Term f, Term l, Term u) {
+  Term itv_to_formula(FormulaArena<Alloc>& arena, Term term, Term l, Term u) {
     if(arena.equal(l, u)) {
-      return arena.make(instantiate_op(arena, sig::EQ, l), {f, l});
+      return arena.make(instantiate_op(arena, sig::EQ, l), {term, l});
     }
     SymID geq_sig = arena.is_set(l) ? sig::SUPSETEQ : instantiate_op(arena, sig::GEQ, l);
     SymID leq_sig = arena.is_set(l) ? sig::SUBSETEQ : instantiate_op(arena, sig::LEQ, l);
-    Term geq = arena.make(geq_sig, {f, l});
-    Term leq = arena.make(leq_sig, {f, u});
+    Term geq = arena.make(geq_sig, {term, l});
+    Term leq = arena.make(leq_sig, {term, u});
     return arena.make(sig::AND, {geq, leq});
   }
 }
 
 /** `t in {[l1..u1], ..., [lN..uN]}` as a disjunction of interval constraints, e.g., `t >= l1 /\ t <= u1` (`t = l1` if `l1 = u1`; the inclusion order for an interval of sets). */
 template <class Alloc>
-Term decompose_in_constraint(FormulaArena<Alloc>& arena, Term f) {
-  if(impl::is_app_n(arena, f, sig::IN, 2) && arena.is_set(arena.child(f, 1))) {
-    Term t = arena.child(f, 0);
-    Term set = arena.child(f, 1);
+Term decompose_in_constraint(FormulaArena<Alloc>& arena, Term term) {
+  if(impl::is_app_n(arena, term, sig::IN, 2) && arena.is_set(arena.child(term, 1))) {
+    Term t = arena.child(term, 0);
+    Term set = arena.child(term, 1);
     size_t k = arena.arity(set);
     if(k == 1) {
       return impl::itv_to_formula(arena, t, arena.child(set, 0), arena.child(set, 1));
@@ -1022,25 +1022,25 @@ Term decompose_in_constraint(FormulaArena<Alloc>& arena, Term f) {
     }
     return arena.make(sig::OR, battery::span<const Term>(disjunction.data(), disjunction.size()));
   }
-  return f;
+  return term;
 }
 
 /** `t != u` as `t < u \/ t > u` (for integer, real and polymorphic disequalities). */
 template <class Alloc>
-Term decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Term f) {
-  if(arena.is_app(f) && is_builtin(arena.op(f)) && arena.arity(f) == 2) {
-    SymID sig = arena.op(f);
+Term decompose_arith_neq_constraint(FormulaArena<Alloc>& arena, Term term) {
+  if(arena.is_app(term) && is_builtin(arena.op(term)) && arena.arity(term) == 2) {
+    SymID sig = arena.op(term);
     if(sig == sig::ZNEQ || sig == sig::RNEQ || sig == sig::NEQ) {
       SymID lt = sig == sig::ZNEQ ? sig::ZLT : (sig == sig::RNEQ ? sig::RLT : sig::LT);
       SymID gt = sig == sig::ZNEQ ? sig::ZGT : (sig == sig::RNEQ ? sig::RGT : sig::GT);
-      Term a = arena.child(f, 0);
-      Term b = arena.child(f, 1);
+      Term a = arena.child(term, 0);
+      Term b = arena.child(term, 1);
       Term l = arena.make(lt, {a, b});
       Term g = arena.make(gt, {a, b});
       return arena.make(sig::OR, {l, g});
     }
   }
-  return f;
+  return term;
 }
 
 
@@ -1055,10 +1055,10 @@ Term make_binary_like(const FormulaArena<A>& src, Term lhs, SymID sig, Term rhs,
   return scratch.make(sig, {l, r});
 }
 
-/** The negation of the term `f` of `src`. \return A term of `scratch`, or nothing if `f` cannot be negated. */
+/** The negation of the term `term` of `src`. \return A term of `scratch`, or nothing if `term` cannot be negated. */
 template <class A, class A2>
-std::optional<Term> negate_like(const FormulaArena<A>& src, Term f, FormulaArena<A2>& scratch) {
-  return negate(scratch, scratch.copy_from(src, f));
+std::optional<Term> negate_like(const FormulaArena<A>& src, Term term, FormulaArena<A2>& scratch) {
+  return negate(scratch, scratch.copy_from(src, term));
 }
 
 

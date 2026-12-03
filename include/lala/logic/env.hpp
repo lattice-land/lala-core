@@ -305,10 +305,10 @@ public:
   }
 };
 
-/** Given a formula `f` of `arena` and an environment, return the first variable occurring in `f` or `{}` if `f` has no variable in `env`. */
+/** Given a formula `term` of `arena` and an environment, return the first variable occurring in `term` or `{}` if `term` has no variable in `env`. */
 template <class Alloc, class Env>
-CUDA NI std::optional<std::reference_wrapper<const typename Env::variable_type>> var_in(const FormulaArena<Alloc>& arena, Term f, const Env& env) {
-  Term g = var_in(arena, f);
+CUDA NI std::optional<std::reference_wrapper<const typename Env::variable_type>> var_in(const FormulaArena<Alloc>& arena, Term term, const Env& env) {
+  Term g = var_in(arena, term);
   switch(g.kind()) {
     case TermKind::EXISTS:
       return env.variable_of(arena.exists_var(g));
