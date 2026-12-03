@@ -104,7 +104,6 @@ private:
   }
 
   Term mk(SymID sig, std::initializer_list<Term> cs) { return arena.make(sig, cs); }
-  Term k(logic_int v) { return arena.make_int(v); }
 
   Term introduce_var(SymID var_name, const Sort<Alloc>& sort) {
     assert(!env.contains(var_name));
@@ -144,8 +143,8 @@ private:
     if(is_constant_var(x) && (is_constant_var(y) || is_constant_var(z)) &&
       (s == sig::ZLEQ || (s == sig::ZEQ && value_of_constant(x) == 1)))
     {
-      Term yv = is_constant_var(y) ? k(value_of_constant(y)) : y;
-      Term zv = is_constant_var(z) ? k(value_of_constant(z)) : z;
+      Term yv = is_constant_var(y) ? arena.make_int(value_of_constant(y)) : y;
+      Term zv = is_constant_var(z) ? arena.make_int(value_of_constant(z)) : z;
       if(value_of_constant(x) == 0) {
         conjunction.push_back(mk(sig::ZGT, {yv, zv}));
       }
@@ -177,9 +176,9 @@ private:
     switch(s) {
       // -x ~~> t = 0 - x
       case sig::ZNEG: {
-        Term t = push_ternary(introduce_int_var(), ternarize(k(0)), sig::ZSUB, x);
+        Term t = push_ternary(introduce_int_var(), ternarize(arena.make_int(0)), sig::ZSUB, x);
         if(toplevel) {
-          return ternarize(mk(sig::ZNEQ, {t, k(0)}), true);
+          return ternarize(mk(sig::ZNEQ, {t, arena.make_int(0)}), true);
         }
         return t;
       }
@@ -188,9 +187,9 @@ private:
         Term t1 = ternarize(mk(sig::ZNEG, {x}));
         Term t2 = introduce_int_var();
         compute(mk(sig::ZEQ, {t2, mk(sig::ZMAX, {x, t1})}));
-        compute(mk(sig::ZGEQ, {t2, k(0)}));
+        compute(mk(sig::ZGEQ, {t2, arena.make_int(0)}));
         if(toplevel) {
-          return ternarize(mk(sig::ZNEQ, {t2, k(0)}), true);
+          return ternarize(mk(sig::ZNEQ, {t2, arena.make_int(0)}), true);
         }
         return t2;
       }
@@ -198,21 +197,21 @@ private:
       case sig::NOT: {
         // At toplevel, `not x` holds when `x = 0` (for a Boolean in {0,1} as for an integer, which is true when different from 0).
         if(toplevel) {
-          compute(mk(sig::ZEQ, {x, k(0)}));
+          compute(mk(sig::ZEQ, {x, arena.make_int(0)}));
           return x;
         }
-        return ternarize(mk(sig::ZEQ, {x, k(0)}));
+        return ternarize(mk(sig::ZEQ, {x, arena.make_int(0)}));
       }
       // In the ternary form, Booleans are integers in {0,1}, hence `bool2int(x)` is `x`.
       case sig::BOOL2INT: {
         // At toplevel, `bool2int(x)` holds when `x = 1`.
         if(toplevel) {
-          compute(mk(sig::ZEQ, {x, k(1)}));
+          compute(mk(sig::ZEQ, {x, arena.make_int(1)}));
         }
         return x;
       }
       // int2bool(x) ~~> ternarize(x != 0)
-      case sig::INT2BOOL: return ternarize(mk(sig::ZNEQ, {x, k(0)}), toplevel);
+      case sig::INT2BOOL: return ternarize(mk(sig::ZNEQ, {x, arena.make_int(0)}), toplevel);
       case sig::MINIMIZE:
       case sig::MAXIMIZE: {
         conjunction.push_back(mk(s, {x}));
@@ -244,7 +243,7 @@ private:
    * If `t` is an integer, the semantics is that `t` is true whenever `t != 0`, and not only when `t == 1`. */
   Term booleanize(Term t, SymID s) {
     if(is_logical(s) && !is_boolean(t)) {
-      return ternarize(mk(sig::ZNEQ, {t, k(0)}));
+      return ternarize(mk(sig::ZNEQ, {t, arena.make_int(0)}));
     }
     return t;
   }
@@ -301,10 +300,10 @@ private:
       else if(is_logical(s) || is_predicate(s)
         || ((s == sig::ZMIN || s == sig::ZMAX) && is_boolean(t1) && is_boolean(t2)))
       {
-        t0 = toplevel ? ternarize_constant(k(1)) : introduce_bool_var();
+        t0 = toplevel ? ternarize_constant(arena.make_int(1)) : introduce_bool_var();
       }
       else {
-        t0 = toplevel ? ternarize_constant(k(1)) : introduce_int_var();
+        t0 = toplevel ? ternarize_constant(arena.make_int(1)) : introduce_int_var();
       }
     }
     switch(s) {
@@ -318,7 +317,7 @@ private:
       case sig::ZNEQ:
       case sig::XOR: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(k(0)), t1, sig::ZEQ, t2);
+          return push_ternary(ternarize_constant(arena.make_int(0)), t1, sig::ZEQ, t2);
         }
         push_ternary(ternarize(mk(sig::NOT, {t0})), t1, sig::ZEQ, t2);
         return t0;
@@ -330,7 +329,7 @@ private:
       // x > y ~~> !(x <= y)
       case sig::ZGT: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(k(0)), t1, sig::ZLEQ, t2);
+          return push_ternary(ternarize_constant(arena.make_int(0)), t1, sig::ZLEQ, t2);
         }
         push_ternary(ternarize(mk(sig::NOT, {t0})), t1, sig::ZLEQ, t2);
         return t0;
@@ -338,7 +337,7 @@ private:
       // x < y ~~> y > x ~~> !(y <= x)
       case sig::ZLT: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(k(0)), t2, sig::ZLEQ, t1);
+          return push_ternary(ternarize_constant(arena.make_int(0)), t2, sig::ZLEQ, t1);
         }
         push_ternary(ternarize(mk(sig::NOT, {t0})), t2, sig::ZLEQ, t1);
         return t0;
@@ -397,11 +396,11 @@ private:
       if(toplevel) {
         // A Boolean variable is in {0,1}, hence it holds when `f = 1`.
         if(is_boolean(term)) {
-          compute(mk(sig::ZEQ, {term, k(1)}));
+          compute(mk(sig::ZEQ, {term, arena.make_int(1)}));
           return term;
         }
         // An integer variable holds when it is different from 0.
-        return ternarize(mk(sig::ZNEQ, {term, k(0)}), true);
+        return ternarize(mk(sig::ZNEQ, {term, arena.make_int(0)}), true);
       }
       return term;
     }
