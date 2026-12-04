@@ -595,3 +595,10 @@ TEST(FormulaArena, Print) {
     "% minimize(ak_x) ∧ \n"
     "% (ak_s ⊆ {}))");
 }
+
+/** A block cannot start beyond `Term::MAX_OFFSET` words (4 GiB): this is an exception and not an assertion, otherwise the offset would silently wrap around in a release build. */
+TEST(FormulaArena, OffsetLimit) {
+  EXPECT_NO_THROW(Arena::check_offset(0));
+  EXPECT_NO_THROW(Arena::check_offset(Term::MAX_OFFSET));
+  EXPECT_THROW(Arena::check_offset(Term::MAX_OFFSET + 2), std::length_error);
+}
