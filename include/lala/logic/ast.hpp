@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <functional>
 #include <initializer_list>
+#include <stdexcept>
 #include <type_traits>
 #include "battery/utility.hpp"
 #include "battery/vector.hpp"
@@ -918,6 +919,15 @@ public:
   /** The maximal nesting of sorts (e.g., `Set of Set of Int` has depth 3). */
   static constexpr int MAX_SORT_DEPTH = 7;
 
+  /** Throw `std::length_error` if a block cannot start at `offset` (in 32-bit words): a `Term` addresses at most `Term::MAX_OFFSET` words, i.e., 4 GiB.
+   * This check is not an assertion: in a release build, an offset beyond the limit would silently wrap around and the term would point to another block.
+   * It is public for testing. */
+  static void check_offset(size_t offset) {
+    if(offset > Term::MAX_OFFSET) {
+      throw std::length_error("FormulaArena: the formula needs more than 2^30 words of 32 bits (4 GiB), the maximal size a term can address.");
+    }
+  }
+
 private:
   battery::vector<Term, allocator_type> words;
   battery::vector<Term, allocator_type> roots_;
@@ -945,6 +955,7 @@ private:
   Term push_header(TermKind kind, uint32_t n, int sym) {
     assert(fits_n(n));
     assert(words.size() % 2 == 0);
+    check_offset(words.size());
     Term res = Term::block(kind, words.size());
     push_word(static_cast<uint32_t>(kind) | (n << 3));
     push_word(static_cast<uint32_t>(sym));
