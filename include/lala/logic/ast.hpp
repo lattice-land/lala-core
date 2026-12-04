@@ -3,6 +3,20 @@
 #ifndef LALA_CORE_AST_HPP
 #define LALA_CORE_AST_HPP
 
+/** The logic of lattice land: the symbols (`SymID`, `SymbolTable`), the sorted signature of the built-in symbols (`sig::`),
+ * and the formulas, whose terms (`Term`) are stored in a `FormulaArena`. */
+
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <optional>
+#include <unordered_map>
+#include <functional>
+#include <initializer_list>
+#include <type_traits>
 #include "battery/utility.hpp"
 #include "battery/vector.hpp"
 #include "battery/string.hpp"
@@ -10,14 +24,210 @@
 #include "battery/variant.hpp"
 #include "battery/shared_ptr.hpp"
 #include "battery/unique_ptr.hpp"
+#include "battery/span.hpp"
 #include "sort.hpp"
-#include "symbol.hpp"
-#include <optional>
 
 #ifdef _WINDOWS
 # undef DIFFERENCE // Avoid clash with #define in WinUser.h
 # undef IN         // Avoid clash with #define in ntdef.h
 #endif
+
+/* ------------------------------------------------------------------------------------------- *
+ * 1. Symbols
+ * ------------------------------------------------------------------------------------------- */
+
+namespace lala {
+
+/** The identifiers `0..NUM_BUILTIN_SYMBOLS-1` are reserved for the built-in function and predicate symbols (the constants of `sig` in `ast.hpp`).
+ * They are anonymous: no variable or extended symbol can have the same identifier. */
+inline constexpr int NUM_BUILTIN_SYMBOLS = 88;
+
+/** The table of the symbols, shared by the whole process.
+ * The identifiers of the symbols are dense: they are given in increasing order, starting from 0.
+ * A symbol is either named (`intern`), or anonymous (`fresh`), e.g. a temporary variable introduced by a transformation.
+ * An anonymous symbol takes no space in the table, which only stores the named symbols:
+ *   - name -> identifier in O(1), by hashing;
+ *   - identifier -> name in O(log n), by a binary search in `named`, which is sorted because identifiers only grow.
+ * Each name is stored once: the keys of `ids` are the only copies of the names, and `named` points to them.
+ * The nodes of a `std::unordered_map` are never moved (not even when the table is rehashed), hence these pointers remain valid.
+ * The table is only used on the host (not on the GPU), and it is not thread-safe.
+ * The symbols are never removed. */
+class SymbolTable {
+  std::unordered_map<std::string, int> ids;
+  /** The named symbols, sorted by identifier. */
+  std::vector<std::pair<int, const std::string*>> named;
+  int next_id;
+
+  SymbolTable(): next_id(NUM_BUILTIN_SYMBOLS) {}
+
+  std::vector<std::pair<int, const std::string*>>::const_iterator find_named(int id) const {
+    auto it = std::lower_bound(named.begin(), named.end(), id,
+      [](const std::pair<int, const std::string*>& p, int id) { return p.first < id; });
+    if(it != named.end() && it->first == id) {
+      return it;
+    }
+    return named.end();
+  }
+
+public:
+  SymbolTable(const SymbolTable&) = delete;
+  SymbolTable& operator=(const SymbolTable&) = delete;
+
+  static SymbolTable& instance() {
+    static SymbolTable table;
+    return table;
+  }
+
+  /** \return The identifier of `name`, which is added to the table if it is not already in it. */
+  int intern(const std::string& name) {
+    auto [it, inserted] = ids.try_emplace(name, next_id);
+    if(inserted) {
+      named.emplace_back(next_id, &it->first);
+      ++next_id;
+    }
+    return it->second;
+  }
+
+  /** \return The identifier of a new anonymous symbol, which has no name and takes no space in the table. */
+  int fresh() {
+    return next_id++;
+  }
+
+  /** \return The identifier of `name` if it is in the table (without adding it). An anonymous symbol is never found. */
+  std::optional<int> find(const std::string& name) const {
+    auto it = ids.find(name);
+    if(it != ids.end()) {
+      return it->second;
+    }
+    return {};
+  }
+
+  /** \return `true` if `id` is the identifier of a named symbol. */
+  bool is_named(int id) const {
+    return find_named(id) != named.end();
+  }
+
+  /** \pre `is_named(id)`. */
+  const std::string& name(int id) const {
+    auto it = find_named(id);
+    assert(it != named.end());
+    return *it->second;
+  }
+
+  /** \return The number of identifiers given so far, named and anonymous. */
+  size_t size() const {
+    return static_cast<size_t>(next_id);
+  }
+
+  /** \return The number of named symbols. */
+  size_t num_named() const {
+    return named.size();
+  }
+};
+
+/** A symbol is the name of a logical variable, represented by its identifier in the `SymbolTable`.
+ * A symbol can be anonymous (see `fresh`): it has an identifier but no name, which saves memory for the many temporary variables.
+ * Comparing and copying symbols is constant time, and they can be used on the GPU.
+ * The constructors from strings, `fresh`, `is_named`, `data`, `str` and `to_string` are only available on the host, as they use the `SymbolTable`. */
+class SymID {
+  int id_;
+
+public:
+  /** An invalid symbol. */
+  CUDA constexpr SymID(): id_(-1) {}
+
+  /** Intern `name` in the `SymbolTable`. */
+  SymID(const char* name): id_(SymbolTable::instance().intern(std::string(name))) {}
+  SymID(const std::string& name): id_(SymbolTable::instance().intern(name)) {}
+  template <class Alloc>
+  SymID(const battery::string<Alloc>& name): SymID(name.data()) {}
+
+  constexpr SymID(const SymID&) = default;
+  constexpr SymID& operator=(const SymID&) = default;
+
+  /** \return A new anonymous symbol. */
+  static SymID fresh() {
+    return SymID::from_id(SymbolTable::instance().fresh());
+  }
+
+  /** \return The symbol of `name` if `name` is in the `SymbolTable` (without adding it). */
+  static std::optional<SymID> find(const char* name) {
+    auto id = SymbolTable::instance().find(std::string(name));
+    if(id.has_value()) {
+      return SymID::from_id(*id);
+    }
+    return {};
+  }
+
+  CUDA static constexpr SymID from_id(int id) {
+    SymID s;
+    s.id_ = id;
+    return s;
+  }
+
+  CUDA constexpr int id() const { return id_; }
+  CUDA constexpr bool is_valid() const { return id_ >= 0; }
+
+  /** An opaque view of the identifier: it makes `switch(op) { case sig::ZADD: ... }` possible, without converting a symbol to an integer anywhere else. */
+  enum class Id : int {};
+  CUDA constexpr operator Id() const { return static_cast<Id>(id_); }
+
+  /** \return `true` if the symbol has a name, `false` if it is anonymous (see `fresh`). */
+  bool is_named() const {
+    return is_valid() && SymbolTable::instance().is_named(id_);
+  }
+
+  /** The name of the symbol. \pre `is_named()`. */
+  const char* data() const {
+    return str().c_str();
+  }
+
+  /** The name of the symbol. \pre `is_named()`. */
+  const std::string& str() const {
+    assert(is_named());
+    return SymbolTable::instance().name(id_);
+  }
+
+  /** The name of the symbol, or `_<id>` if it is anonymous. */
+  std::string to_string() const {
+    if(!is_valid()) {
+      return "<invalid symbol>";
+    }
+    if(is_named()) {
+      return str();
+    }
+    return "_" + std::to_string(id_);
+  }
+
+  CUDA void print() const {
+    #ifdef __CUDA_ARCH__
+      printf("#%d", id_);
+    #else
+      printf("%s", to_string().c_str());
+    #endif
+  }
+};
+
+CUDA constexpr inline bool operator==(const SymID& a, const SymID& b) { return a.id() == b.id(); }
+CUDA constexpr inline bool operator!=(const SymID& a, const SymID& b) { return a.id() != b.id(); }
+CUDA constexpr inline bool operator<(const SymID& a, const SymID& b) { return a.id() < b.id(); }
+CUDA constexpr inline bool operator<=(const SymID& a, const SymID& b) { return a.id() <= b.id(); }
+CUDA constexpr inline bool operator>(const SymID& a, const SymID& b) { return a.id() > b.id(); }
+CUDA constexpr inline bool operator>=(const SymID& a, const SymID& b) { return a.id() >= b.id(); }
+
+} // namespace lala
+
+/** Hashing a symbol is hashing its identifier, so `SymID` can be the key of a `std::unordered_map`. */
+template <>
+struct std::hash<lala::SymID> {
+  size_t operator()(const lala::SymID& s) const noexcept {
+    return std::hash<int>{}(s.id());
+  }
+};
+
+/* ------------------------------------------------------------------------------------------- *
+ * 2. The signature: the built-in function and predicate symbols
+ * ------------------------------------------------------------------------------------------- */
 
 namespace lala {
 
@@ -73,149 +283,293 @@ public:
 };
 
 /** A first-order signature is a triple \f$ (X, F, P) \f$ where \f$ X \f$ is the set of variables, \f$ F \f$ the set of function symbols and \f$ P \f$ the set of predicates.
-  We represent \f$ X \f$ by symbols (see `SymID`), while \f$ F \f$ and \f$ P \f$ are described in the following enumeration `Sig`.
+  Variables, functions and predicates are all symbols (see `SymID`); the built-in functions and predicates are the constants of the namespace `sig` below.
   For programming conveniency, we suppose that logical connectors are included in the set of predicates and thus are in the signature as well.
   Finally, function symbols and predicates are at the "same level".
-  Hence a predicate can occur as the argument of a function (after conversion with `BOOL2INT`), which is convenient when modelling, consider for example a cardinality constraint: \f$ (\mathit{bool2int}(x > 4) + \mathit{bool2int}(y < 4) + \mathit{bool2int}(z = 3)) \neq 2 \f$.
+  Hence a predicate can occur as the argument of a function (after conversion with `sig::BOOL2INT`), which is convenient when modelling, consider for example a cardinality constraint: \f$ (\mathit{bool2int}(x > 4) + \mathit{bool2int}(y < 4) + \mathit{bool2int}(z = 3)) \neq 2 \f$.
 
   The signature is sorted (see `Sort`), and there are two kinds of symbols:
-    * Monomorphic symbols, whose sorts are fixed by their names. Arithmetic symbols are prefixed by their carrier: `Z` for integers (e.g., `ZADD`) and `R` for real numbers (e.g., `RADD`).
-    * Polymorphic symbols, which are not prefixed: the comparisons `EQ`, `NEQ`, `LEQ`, `GEQ`, `LT`, `GT`, the set symbols and `ITE`.
+    * Monomorphic symbols, whose sorts are fixed by their names. Arithmetic symbols are prefixed by their carrier: `Z` for integers (e.g., `sig::ZADD`) and `R` for real numbers (e.g., `sig::RADD`).
+    * Polymorphic symbols, which are not prefixed: the comparisons `sig::EQ`, `sig::NEQ`, `sig::LEQ`, `sig::GEQ`, `sig::LT`, `sig::GT`, the set symbols and `sig::ITE`.
       Polymorphic comparisons are used over sets (lexicographic ordering) but could eventually be used for any sort.
-  There is no implicit coercion between sorts: we use the conversion symbols `FLOOR`, `CEIL`, `TRUNC`, `INT2REAL`, `BOOL2INT` and `INT2BOOL`.
+  There is no implicit coercion between sorts: we use the conversion symbols `sig::FLOOR`, `sig::CEIL`, `sig::TRUNC`, `sig::INT2REAL`, `sig::BOOL2INT` and `sig::INT2BOOL`.
 
   Division and modulus are defined as usual over continuous domains such as rational and real numbers.
   However, it gets more tricky when defined over discrete domains such as integers and floating-point numbers, since there is not a single definition of division and modulus.
   The various kinds of discrete divisions are explained in (Leijend D. (2003). Division and Modulus for Computer Scientists), and we add four of those definitions to the logical signature.
   There are several use-cases of modulus and division:
-    * If you write a constraint model, you probably want to use euclidean division and modulus (ZEDIV, ZEMOD) as this is the most "mathematical" definition.
+    * If you write a constraint model, you probably want to use euclidean division and modulus (sig::ZEDIV, sig::ZEMOD) as this is the most "mathematical" definition.
     * If you intend to model the semantics of a programming language, you should use the same kind of division as the one present in your programming language (most likely truncated division).
+
+  The built-in symbols have the identifiers `0..NUM_BUILTIN_SYMBOLS-1` in the `SymbolTable`; their meaning is known.
+  Any other symbol used as an operator is an extended symbol (e.g., the search annotation `search`), whose meaning is left to the abstract domains: the predicates below (`is_logical`, `is_predicate`, ...) are false on it.
+  The constants are always written qualified (`sig::ZADD`), and a `switch` on a symbol takes them as labels (`case sig::ZADD:`).
  */
-enum Sig {
+/** The built-in symbols are used in host and device code.
+ * Device code cannot refer to a host `constexpr` variable of class type, so in the device compilation pass they are `__device__` constants.
+ * Without relocatable device code, a `__device__` variable cannot be `inline`: there, each translation unit has its own copy (namespace-scope `constexpr` variables have internal linkage). */
+#ifdef __CUDA_ARCH__
+  #define LALA_SYMBOL_CONSTANT __device__ constexpr
+#else
+  #define LALA_SYMBOL_CONSTANT inline constexpr
+#endif
+
+namespace sig {
+  /** Unary integer arithmetic function symbols. */
   ///@{
-  ZNEG, ZABS, ///< Unary integer arithmetic function symbols.
-  ZADD, ZSUB, ZMUL, ZPOW, ZMIN, ZMAX, ///< Binary integer arithmetic function symbols. The exponent of `ZPOW` must be positive.
-  ZTDIV, ZTMOD, ///< Truncated division, present in most programming languages, is defined as \f$ a\,\mathbf{tdiv}\,b = \mathit{trunc}(a/b) \f$, i.e., it rounds towards zero. Modulus is defined as \f$ a\,\mathbf{tmod}\,b = a - b * (a\,\mathbf{tdiv}\,b) \f$.
-  ZFDIV, ZFMOD, ///< Floor division (Knuth D. (1972). The Art of Computer Programming, Vol 1, Fundamental Algorithms), is defined as \f$ a\,\mathbf{fdiv}\,b = \lfloor a/b \rfloor \f$, i.e., it rounds towards negative infinity. Modulus is defined as \f$ a\,\mathbf{fmod}\,b = a - b * (a\,\mathbf{fdiv}\,b) \f$.
-  ZCDIV, ZCMOD, ///< Ceil division is defined as \f$ a\,\mathbf{cdiv}\,b = \lceil a/b \rceil \f$. Modulus is defined as \f$ a\,\mathbf{cmod}\,b = a - b * (a\,\mathbf{cdiv}\,b) \f$.
-  ZEDIV, ZEMOD, ///< Euclidean division (Boute T. R. (1992). The Euclidean definition of the functions div and mod). The properties satisfy by this division are: (1) \f$ a\,\mathbf{ediv}\,b \in \mathbb{Z} \f$, (2) \f$ a = b * (a\,\mathbf{ediv}\,b) + (a\,\mathbf{emod}\,b) \f$ and (3) \f$ 0 \leq a\,\mathbf{emod}\,b < |b|\f$. Further, note that Euclidean division satisfies \f$ a\,\mathbf{ediv}\,(-b) = -(a\,\mathbf{ediv}\,b) \f$ and \f$ a\,\mathbf{emod}\,(-b) = a\,\mathbf{emod}\,b \f$.
-  RNEG, RABS, ///< Unary real arithmetic function symbols.
-  RADD, RSUB, RMUL, RPOW, RMIN, RMAX, ///< Binary real arithmetic function symbols.
-  RDIV, ///< Division over real numbers.
-  RSQRT, REXP, RLN, ///< Square root, natural exponential and natural logarithm function symbols.
-  RNROOT, RLOG, ///< nth root (the index is an integer) and logarithm to base (both binary function symbols).
-  RSIN, RCOS, RTAN, RASIN, RACOS, RATAN, RSINH, RCOSH, RTANH, RASINH, RACOSH, RATANH, ///< Trigonometric unary function symbols.
-  FLOOR, CEIL, TRUNC, ///< Conversions from real to integer.
-  INT2REAL, ///< Conversion from integer to real.
-  BOOL2INT, ///< Conversion from Boolean to integer (false is 0 and true is 1).
-  INT2BOOL, ///< Conversion from integer to Boolean (0 is false, and any other integer is true).
-  UNION, INTERSECTION, DIFFERENCE, SYMMETRIC_DIFFERENCE, COMPLEMENT, ///< Set functions.
-  SUBSET, SUBSETEQ, SUPSET, SUPSETEQ, ///< Set inclusion predicates.
-  IN, ///< Set membership predicate.
-  CARD, ///< Cardinality function from set to integer.
-  HULL, ///< Unary function performing the convex hull of a set, e.g., \f$ \mathit{hull}(s) = \{x \;|\; \mathit{min}(s) \leq x \leq \mathit{max}(s) \} \f$.
-  CONVEX, ///< Unary predicate, requiring \f$ s = \mathit{hull}(s) \f$.
-  ZEQ, ZNEQ, ZLEQ, ZGEQ, ZLT, ZGT, ///< Integer comparison predicates.
-  REQ, RNEQ, RLEQ, RGEQ, RLT, RGT, ///< Real comparison predicates.
-  EQ, NEQ, LEQ, GEQ, LT, GT, ///< Polymorphic comparison predicates. When applied to sets, the ordering is the lexicographic ordering of the sorted sets according to the underlying natural ordering of the elements.
-  AND, OR, IMPLY, EQUIV, NOT, XOR, ///< Logical connector.
-  ITE, ///< If-then-else
-  MAXIMIZE, ///< Unary "meta-predicate" indicating that its argument must be maximized, according to the increasing ordering of the underlying universe of discourse. This is not a predicate because it is defined on the solutions space of the whole formulas.
-  MINIMIZE ///< Same as MAXIMIZE, but for minimization.
+  LALA_SYMBOL_CONSTANT SymID ZNEG = SymID::from_id(0);
+  LALA_SYMBOL_CONSTANT SymID ZABS = SymID::from_id(1);
   ///@}
-};
+  /** Binary integer arithmetic function symbols. The exponent of `sig::ZPOW` must be positive. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID ZADD = SymID::from_id(2);
+  LALA_SYMBOL_CONSTANT SymID ZSUB = SymID::from_id(3);
+  LALA_SYMBOL_CONSTANT SymID ZMUL = SymID::from_id(4);
+  LALA_SYMBOL_CONSTANT SymID ZPOW = SymID::from_id(5);
+  LALA_SYMBOL_CONSTANT SymID ZMIN = SymID::from_id(6);
+  LALA_SYMBOL_CONSTANT SymID ZMAX = SymID::from_id(7);
+  ///@}
+  /** Truncated division, present in most programming languages, is defined as \f$ a\,\mathbf{tdiv}\,b = \mathit{trunc}(a/b) \f$, i.e., it rounds towards zero. Modulus is defined as \f$ a\,\mathbf{tmod}\,b = a - b * (a\,\mathbf{tdiv}\,b) \f$. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID ZTDIV = SymID::from_id(8);
+  LALA_SYMBOL_CONSTANT SymID ZTMOD = SymID::from_id(9);
+  ///@}
+  /** Floor division (Knuth D. (1972). The Art of Computer Programming, Vol 1, Fundamental Algorithms), is defined as \f$ a\,\mathbf{fdiv}\,b = \lfloor a/b \rfloor \f$, i.e., it rounds towards negative infinity. Modulus is defined as \f$ a\,\mathbf{fmod}\,b = a - b * (a\,\mathbf{fdiv}\,b) \f$. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID ZFDIV = SymID::from_id(10);
+  LALA_SYMBOL_CONSTANT SymID ZFMOD = SymID::from_id(11);
+  ///@}
+  /** Ceil division is defined as \f$ a\,\mathbf{cdiv}\,b = \lceil a/b \rceil \f$. Modulus is defined as \f$ a\,\mathbf{cmod}\,b = a - b * (a\,\mathbf{cdiv}\,b) \f$. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID ZCDIV = SymID::from_id(12);
+  LALA_SYMBOL_CONSTANT SymID ZCMOD = SymID::from_id(13);
+  ///@}
+  /** Euclidean division (Boute T. R. (1992). The Euclidean definition of the functions div and mod). The properties satisfy by this division are: (1) \f$ a\,\mathbf{ediv}\,b \in \mathbb{Z} \f$, (2) \f$ a = b * (a\,\mathbf{ediv}\,b) + (a\,\mathbf{emod}\,b) \f$ and (3) \f$ 0 \leq a\,\mathbf{emod}\,b < |b|\f$. Further, note that Euclidean division satisfies \f$ a\,\mathbf{ediv}\,(-b) = -(a\,\mathbf{ediv}\,b) \f$ and \f$ a\,\mathbf{emod}\,(-b) = a\,\mathbf{emod}\,b \f$. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID ZEDIV = SymID::from_id(14);
+  LALA_SYMBOL_CONSTANT SymID ZEMOD = SymID::from_id(15);
+  ///@}
+  /** Unary real arithmetic function symbols. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID RNEG = SymID::from_id(16);
+  LALA_SYMBOL_CONSTANT SymID RABS = SymID::from_id(17);
+  ///@}
+  /** Binary real arithmetic function symbols. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID RADD = SymID::from_id(18);
+  LALA_SYMBOL_CONSTANT SymID RSUB = SymID::from_id(19);
+  LALA_SYMBOL_CONSTANT SymID RMUL = SymID::from_id(20);
+  LALA_SYMBOL_CONSTANT SymID RPOW = SymID::from_id(21);
+  LALA_SYMBOL_CONSTANT SymID RMIN = SymID::from_id(22);
+  LALA_SYMBOL_CONSTANT SymID RMAX = SymID::from_id(23);
+  ///@}
+  /** Division over real numbers. */
+  LALA_SYMBOL_CONSTANT SymID RDIV = SymID::from_id(24);
+  /** Square root, natural exponential and natural logarithm function symbols. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID RSQRT = SymID::from_id(25);
+  LALA_SYMBOL_CONSTANT SymID REXP = SymID::from_id(26);
+  LALA_SYMBOL_CONSTANT SymID RLN = SymID::from_id(27);
+  ///@}
+  /** nth root (the index is an integer) and logarithm to base (both binary function symbols). */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID RNROOT = SymID::from_id(28);
+  LALA_SYMBOL_CONSTANT SymID RLOG = SymID::from_id(29);
+  ///@}
+  /** Trigonometric unary function symbols. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID RSIN = SymID::from_id(30);
+  LALA_SYMBOL_CONSTANT SymID RCOS = SymID::from_id(31);
+  LALA_SYMBOL_CONSTANT SymID RTAN = SymID::from_id(32);
+  LALA_SYMBOL_CONSTANT SymID RASIN = SymID::from_id(33);
+  LALA_SYMBOL_CONSTANT SymID RACOS = SymID::from_id(34);
+  LALA_SYMBOL_CONSTANT SymID RATAN = SymID::from_id(35);
+  LALA_SYMBOL_CONSTANT SymID RSINH = SymID::from_id(36);
+  LALA_SYMBOL_CONSTANT SymID RCOSH = SymID::from_id(37);
+  LALA_SYMBOL_CONSTANT SymID RTANH = SymID::from_id(38);
+  LALA_SYMBOL_CONSTANT SymID RASINH = SymID::from_id(39);
+  LALA_SYMBOL_CONSTANT SymID RACOSH = SymID::from_id(40);
+  LALA_SYMBOL_CONSTANT SymID RATANH = SymID::from_id(41);
+  ///@}
+  /** Conversions from real to integer. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID FLOOR = SymID::from_id(42);
+  LALA_SYMBOL_CONSTANT SymID CEIL = SymID::from_id(43);
+  LALA_SYMBOL_CONSTANT SymID TRUNC = SymID::from_id(44);
+  ///@}
+  /** Conversion from integer to real. */
+  LALA_SYMBOL_CONSTANT SymID INT2REAL = SymID::from_id(45);
+  /** Conversion from Boolean to integer (false is 0 and true is 1). */
+  LALA_SYMBOL_CONSTANT SymID BOOL2INT = SymID::from_id(46);
+  /** Conversion from integer to Boolean (0 is false, and any other integer is true). */
+  LALA_SYMBOL_CONSTANT SymID INT2BOOL = SymID::from_id(47);
+  /** Set functions. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID UNION = SymID::from_id(48);
+  LALA_SYMBOL_CONSTANT SymID INTERSECTION = SymID::from_id(49);
+  LALA_SYMBOL_CONSTANT SymID DIFFERENCE = SymID::from_id(50);
+  LALA_SYMBOL_CONSTANT SymID SYMMETRIC_DIFFERENCE = SymID::from_id(51);
+  LALA_SYMBOL_CONSTANT SymID COMPLEMENT = SymID::from_id(52);
+  ///@}
+  /** Set inclusion predicates. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID SUBSET = SymID::from_id(53);
+  LALA_SYMBOL_CONSTANT SymID SUBSETEQ = SymID::from_id(54);
+  LALA_SYMBOL_CONSTANT SymID SUPSET = SymID::from_id(55);
+  LALA_SYMBOL_CONSTANT SymID SUPSETEQ = SymID::from_id(56);
+  ///@}
+  /** Set membership predicate. */
+  LALA_SYMBOL_CONSTANT SymID IN = SymID::from_id(57);
+  /** Cardinality function from set to integer. */
+  LALA_SYMBOL_CONSTANT SymID CARD = SymID::from_id(58);
+  /** Unary function performing the convex hull of a set, e.g., \f$ \mathit{hull}(s) = \{x \;|\; \mathit{min}(s) \leq x \leq \mathit{max}(s) \} \f$. */
+  LALA_SYMBOL_CONSTANT SymID HULL = SymID::from_id(59);
+  /** Unary predicate, requiring \f$ s = \mathit{hull}(s) \f$. */
+  LALA_SYMBOL_CONSTANT SymID CONVEX = SymID::from_id(60);
+  /** Integer comparison predicates. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID ZEQ = SymID::from_id(61);
+  LALA_SYMBOL_CONSTANT SymID ZNEQ = SymID::from_id(62);
+  LALA_SYMBOL_CONSTANT SymID ZLEQ = SymID::from_id(63);
+  LALA_SYMBOL_CONSTANT SymID ZGEQ = SymID::from_id(64);
+  LALA_SYMBOL_CONSTANT SymID ZLT = SymID::from_id(65);
+  LALA_SYMBOL_CONSTANT SymID ZGT = SymID::from_id(66);
+  ///@}
+  /** Real comparison predicates. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID REQ = SymID::from_id(67);
+  LALA_SYMBOL_CONSTANT SymID RNEQ = SymID::from_id(68);
+  LALA_SYMBOL_CONSTANT SymID RLEQ = SymID::from_id(69);
+  LALA_SYMBOL_CONSTANT SymID RGEQ = SymID::from_id(70);
+  LALA_SYMBOL_CONSTANT SymID RLT = SymID::from_id(71);
+  LALA_SYMBOL_CONSTANT SymID RGT = SymID::from_id(72);
+  ///@}
+  /** Polymorphic comparison predicates. When applied to sets, the ordering is the lexicographic ordering of the sorted sets according to the underlying natural ordering of the elements. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID EQ = SymID::from_id(73);
+  LALA_SYMBOL_CONSTANT SymID NEQ = SymID::from_id(74);
+  LALA_SYMBOL_CONSTANT SymID LEQ = SymID::from_id(75);
+  LALA_SYMBOL_CONSTANT SymID GEQ = SymID::from_id(76);
+  LALA_SYMBOL_CONSTANT SymID LT = SymID::from_id(77);
+  LALA_SYMBOL_CONSTANT SymID GT = SymID::from_id(78);
+  ///@}
+  /** Logical connector. */
+  ///@{
+  LALA_SYMBOL_CONSTANT SymID AND = SymID::from_id(79);
+  LALA_SYMBOL_CONSTANT SymID OR = SymID::from_id(80);
+  LALA_SYMBOL_CONSTANT SymID IMPLY = SymID::from_id(81);
+  LALA_SYMBOL_CONSTANT SymID EQUIV = SymID::from_id(82);
+  LALA_SYMBOL_CONSTANT SymID NOT = SymID::from_id(83);
+  LALA_SYMBOL_CONSTANT SymID XOR = SymID::from_id(84);
+  ///@}
+  /** If-then-else */
+  LALA_SYMBOL_CONSTANT SymID ITE = SymID::from_id(85);
+  /** Unary "meta-predicate" indicating that its argument must be maximized, according to the increasing ordering of the underlying universe of discourse. This is not a predicate because it is defined on the solutions space of the whole formulas. */
+  LALA_SYMBOL_CONSTANT SymID MAXIMIZE = SymID::from_id(86);
+  /** Same as sig::MAXIMIZE, but for minimization. */
+  LALA_SYMBOL_CONSTANT SymID MINIMIZE = SymID::from_id(87);
+} // namespace sig
+
+#undef LALA_SYMBOL_CONSTANT
+
+static_assert(NUM_BUILTIN_SYMBOLS == sig::MINIMIZE.id() + 1, "The identifiers reserved for the built-in symbols in the `SymbolTable` must match the constants of `sig`.");
+
+/** \return `true` if `op` is a built-in symbol (one of the constants of `sig`), `false` for an extended symbol. */
+CUDA constexpr inline bool is_builtin(SymID op) {
+  return op.id() >= 0 && op.id() < NUM_BUILTIN_SYMBOLS;
+}
 
 /** Pretty-printing of the symbols. Integer symbols and polymorphic comparisons use the usual notation, while real symbols are suffixed by a dot when the integer symbol has the same notation (e.g., `+` and `+.`). */
-CUDA NI inline const char* string_of_sig(Sig sig) {
+CUDA NI inline const char* string_of_sig(SymID sig) {
   switch(sig) {
-    case ZNEG: return "-";
-    case ZABS: return "abs";
-    case ZADD: return "+";
-    case ZSUB: return "-";
-    case ZMUL: return "*";
-    case ZPOW: return "^";
-    case ZMIN: return "min";
-    case ZMAX: return "max";
-    case ZTDIV: return "tdiv";
-    case ZTMOD: return "tmod";
-    case ZFDIV: return "fdiv";
-    case ZFMOD: return "fmod";
-    case ZCDIV: return "cdiv";
-    case ZCMOD: return "cmod";
-    case ZEDIV: return "ediv";
-    case ZEMOD: return "emod";
-    case RNEG: return "-.";
-    case RABS: return "abs.";
-    case RADD: return "+.";
-    case RSUB: return "-.";
-    case RMUL: return "*.";
-    case RPOW: return "^.";
-    case RMIN: return "min.";
-    case RMAX: return "max.";
-    case RDIV: return "/";
-    case RSQRT: return "sqrt";
-    case REXP: return "exp";
-    case RLN: return "ln";
-    case RNROOT: return "nroot";
-    case RLOG: return "log";
-    case RSIN: return "sin";
-    case RCOS: return "cos";
-    case RTAN: return "tan";
-    case RASIN: return "asin";
-    case RACOS: return "acos";
-    case RATAN: return "atan";
-    case RSINH: return "sinh";
-    case RCOSH: return "cosh";
-    case RTANH: return "tanh";
-    case RASINH: return "asinh";
-    case RACOSH: return "acosh";
-    case RATANH: return "atanh";
-    case FLOOR: return "floor";
-    case CEIL: return "ceil";
-    case TRUNC: return "trunc";
-    case INT2REAL: return "int2real";
-    case BOOL2INT: return "bool2int";
-    case INT2BOOL: return "int2bool";
-    case UNION: return "∪";
-    case INTERSECTION: return "∩";
-    case DIFFERENCE: return "\\";
-    case SYMMETRIC_DIFFERENCE: return "⊖";
-    case COMPLEMENT: return "complement";
-    case IN: return "∈";
-    case SUBSET: return "⊂";
-    case SUBSETEQ: return "⊆";
-    case SUPSET: return "⊃";
-    case SUPSETEQ: return "⊇";
-    case CARD: return "card";
-    case HULL: return "hull";
-    case CONVEX: return "convex";
-    case ZEQ: return "=";
-    case ZNEQ: return "≠";
-    case ZLEQ: return "≤";
-    case ZGEQ: return "≥";
-    case ZLT: return "<";
-    case ZGT: return ">";
-    case REQ: return "=.";
-    case RNEQ: return "≠.";
-    case RLEQ: return "≤.";
-    case RGEQ: return "≥.";
-    case RLT: return "<.";
-    case RGT: return ">.";
-    case EQ: return "=";
-    case NEQ: return "≠";
-    case LEQ: return "≤";
-    case GEQ: return "≥";
-    case LT: return "<";
-    case GT: return ">";
-    case AND: return "∧";
-    case OR: return "∨";
-    case IMPLY: return "⇒";
-    case EQUIV: return "⇔";
-    case NOT: return "¬";
-    case XOR: return "⊕";
-    case ITE: return "ite";
-    case MAXIMIZE: return "maximize";
-    case MINIMIZE: return "minimize";
+    case sig::ZNEG: return "-";
+    case sig::ZABS: return "abs";
+    case sig::ZADD: return "+";
+    case sig::ZSUB: return "-";
+    case sig::ZMUL: return "*";
+    case sig::ZPOW: return "^";
+    case sig::ZMIN: return "min";
+    case sig::ZMAX: return "max";
+    case sig::ZTDIV: return "tdiv";
+    case sig::ZTMOD: return "tmod";
+    case sig::ZFDIV: return "fdiv";
+    case sig::ZFMOD: return "fmod";
+    case sig::ZCDIV: return "cdiv";
+    case sig::ZCMOD: return "cmod";
+    case sig::ZEDIV: return "ediv";
+    case sig::ZEMOD: return "emod";
+    case sig::RNEG: return "-.";
+    case sig::RABS: return "abs.";
+    case sig::RADD: return "+.";
+    case sig::RSUB: return "-.";
+    case sig::RMUL: return "*.";
+    case sig::RPOW: return "^.";
+    case sig::RMIN: return "min.";
+    case sig::RMAX: return "max.";
+    case sig::RDIV: return "/";
+    case sig::RSQRT: return "sqrt";
+    case sig::REXP: return "exp";
+    case sig::RLN: return "ln";
+    case sig::RNROOT: return "nroot";
+    case sig::RLOG: return "log";
+    case sig::RSIN: return "sin";
+    case sig::RCOS: return "cos";
+    case sig::RTAN: return "tan";
+    case sig::RASIN: return "asin";
+    case sig::RACOS: return "acos";
+    case sig::RATAN: return "atan";
+    case sig::RSINH: return "sinh";
+    case sig::RCOSH: return "cosh";
+    case sig::RTANH: return "tanh";
+    case sig::RASINH: return "asinh";
+    case sig::RACOSH: return "acosh";
+    case sig::RATANH: return "atanh";
+    case sig::FLOOR: return "floor";
+    case sig::CEIL: return "ceil";
+    case sig::TRUNC: return "trunc";
+    case sig::INT2REAL: return "int2real";
+    case sig::BOOL2INT: return "bool2int";
+    case sig::INT2BOOL: return "int2bool";
+    case sig::UNION: return "∪";
+    case sig::INTERSECTION: return "∩";
+    case sig::DIFFERENCE: return "\\";
+    case sig::SYMMETRIC_DIFFERENCE: return "⊖";
+    case sig::COMPLEMENT: return "complement";
+    case sig::IN: return "∈";
+    case sig::SUBSET: return "⊂";
+    case sig::SUBSETEQ: return "⊆";
+    case sig::SUPSET: return "⊃";
+    case sig::SUPSETEQ: return "⊇";
+    case sig::CARD: return "card";
+    case sig::HULL: return "hull";
+    case sig::CONVEX: return "convex";
+    case sig::ZEQ: return "=";
+    case sig::ZNEQ: return "≠";
+    case sig::ZLEQ: return "≤";
+    case sig::ZGEQ: return "≥";
+    case sig::ZLT: return "<";
+    case sig::ZGT: return ">";
+    case sig::REQ: return "=.";
+    case sig::RNEQ: return "≠.";
+    case sig::RLEQ: return "≤.";
+    case sig::RGEQ: return "≥.";
+    case sig::RLT: return "<.";
+    case sig::RGT: return ">.";
+    case sig::EQ: return "=";
+    case sig::NEQ: return "≠";
+    case sig::LEQ: return "≤";
+    case sig::GEQ: return "≥";
+    case sig::LT: return "<";
+    case sig::GT: return ">";
+    case sig::AND: return "∧";
+    case sig::OR: return "∨";
+    case sig::IMPLY: return "⇒";
+    case sig::EQUIV: return "⇔";
+    case sig::NOT: return "¬";
+    case sig::XOR: return "⊕";
+    case sig::ITE: return "ite";
+    case sig::MAXIMIZE: return "maximize";
+    case sig::MINIMIZE: return "minimize";
     default:
       assert(false);
       return "<bug! unknown sig>";
@@ -223,189 +577,189 @@ CUDA NI inline const char* string_of_sig(Sig sig) {
   }
 
   /** Textual name of the symbols (unambiguous, e.g., `zadd` and `radd`). */
-  CUDA NI inline const char* string_of_sig_txt(Sig sig) {
+  CUDA NI inline const char* string_of_sig_txt(SymID sig) {
     switch(sig) {
-      case ZNEG: return "zneg";
-      case ZABS: return "zabs";
-      case ZADD: return "zadd";
-      case ZSUB: return "zsub";
-      case ZMUL: return "zmul";
-      case ZPOW: return "zpow";
-      case ZMIN: return "zmin";
-      case ZMAX: return "zmax";
-      case ZTDIV: return "ztdiv";
-      case ZTMOD: return "ztmod";
-      case ZFDIV: return "zfdiv";
-      case ZFMOD: return "zfmod";
-      case ZCDIV: return "zcdiv";
-      case ZCMOD: return "zcmod";
-      case ZEDIV: return "zediv";
-      case ZEMOD: return "zemod";
-      case RNEG: return "rneg";
-      case RABS: return "rabs";
-      case RADD: return "radd";
-      case RSUB: return "rsub";
-      case RMUL: return "rmul";
-      case RPOW: return "rpow";
-      case RMIN: return "rmin";
-      case RMAX: return "rmax";
-      case RDIV: return "rdiv";
-      case RSQRT: return "rsqrt";
-      case REXP: return "rexp";
-      case RLN: return "rln";
-      case RNROOT: return "rnroot";
-      case RLOG: return "rlog";
-      case RSIN: return "rsin";
-      case RCOS: return "rcos";
-      case RTAN: return "rtan";
-      case RASIN: return "rasin";
-      case RACOS: return "racos";
-      case RATAN: return "ratan";
-      case RSINH: return "rsinh";
-      case RCOSH: return "rcosh";
-      case RTANH: return "rtanh";
-      case RASINH: return "rasinh";
-      case RACOSH: return "racosh";
-      case RATANH: return "ratanh";
-      case UNION: return "union";
-      case INTERSECTION: return "intersection";
-      case DIFFERENCE: return "difference";
-      case SYMMETRIC_DIFFERENCE: return "symmetric_difference";
-      case IN: return "in";
-      case SUBSET: return "subset";
-      case SUBSETEQ: return "subseteq";
-      case SUPSET: return "supset";
-      case SUPSETEQ: return "supseteq";
-      case ZEQ: return "zeq";
-      case ZNEQ: return "zneq";
-      case ZLEQ: return "zleq";
-      case ZGEQ: return "zgeq";
-      case ZLT: return "zlt";
-      case ZGT: return "zgt";
-      case REQ: return "req";
-      case RNEQ: return "rneq";
-      case RLEQ: return "rleq";
-      case RGEQ: return "rgeq";
-      case RLT: return "rlt";
-      case RGT: return "rgt";
-      case EQ: return "eq";
-      case NEQ: return "neq";
-      case LEQ: return "leq";
-      case GEQ: return "geq";
-      case LT: return "lt";
-      case GT: return "gt";
-      case AND: return "and";
-      case OR: return "or";
-      case IMPLY: return "imply";
-      case EQUIV: return "equiv";
-      case NOT: return "not";
-      case XOR: return "xor";
+      case sig::ZNEG: return "zneg";
+      case sig::ZABS: return "zabs";
+      case sig::ZADD: return "zadd";
+      case sig::ZSUB: return "zsub";
+      case sig::ZMUL: return "zmul";
+      case sig::ZPOW: return "zpow";
+      case sig::ZMIN: return "zmin";
+      case sig::ZMAX: return "zmax";
+      case sig::ZTDIV: return "ztdiv";
+      case sig::ZTMOD: return "ztmod";
+      case sig::ZFDIV: return "zfdiv";
+      case sig::ZFMOD: return "zfmod";
+      case sig::ZCDIV: return "zcdiv";
+      case sig::ZCMOD: return "zcmod";
+      case sig::ZEDIV: return "zediv";
+      case sig::ZEMOD: return "zemod";
+      case sig::RNEG: return "rneg";
+      case sig::RABS: return "rabs";
+      case sig::RADD: return "radd";
+      case sig::RSUB: return "rsub";
+      case sig::RMUL: return "rmul";
+      case sig::RPOW: return "rpow";
+      case sig::RMIN: return "rmin";
+      case sig::RMAX: return "rmax";
+      case sig::RDIV: return "rdiv";
+      case sig::RSQRT: return "rsqrt";
+      case sig::REXP: return "rexp";
+      case sig::RLN: return "rln";
+      case sig::RNROOT: return "rnroot";
+      case sig::RLOG: return "rlog";
+      case sig::RSIN: return "rsin";
+      case sig::RCOS: return "rcos";
+      case sig::RTAN: return "rtan";
+      case sig::RASIN: return "rasin";
+      case sig::RACOS: return "racos";
+      case sig::RATAN: return "ratan";
+      case sig::RSINH: return "rsinh";
+      case sig::RCOSH: return "rcosh";
+      case sig::RTANH: return "rtanh";
+      case sig::RASINH: return "rasinh";
+      case sig::RACOSH: return "racosh";
+      case sig::RATANH: return "ratanh";
+      case sig::UNION: return "union";
+      case sig::INTERSECTION: return "intersection";
+      case sig::DIFFERENCE: return "difference";
+      case sig::SYMMETRIC_DIFFERENCE: return "symmetric_difference";
+      case sig::IN: return "in";
+      case sig::SUBSET: return "subset";
+      case sig::SUBSETEQ: return "subseteq";
+      case sig::SUPSET: return "supset";
+      case sig::SUPSETEQ: return "supseteq";
+      case sig::ZEQ: return "zeq";
+      case sig::ZNEQ: return "zneq";
+      case sig::ZLEQ: return "zleq";
+      case sig::ZGEQ: return "zgeq";
+      case sig::ZLT: return "zlt";
+      case sig::ZGT: return "zgt";
+      case sig::REQ: return "req";
+      case sig::RNEQ: return "rneq";
+      case sig::RLEQ: return "rleq";
+      case sig::RGEQ: return "rgeq";
+      case sig::RLT: return "rlt";
+      case sig::RGT: return "rgt";
+      case sig::EQ: return "eq";
+      case sig::NEQ: return "neq";
+      case sig::LEQ: return "leq";
+      case sig::GEQ: return "geq";
+      case sig::LT: return "lt";
+      case sig::GT: return "gt";
+      case sig::AND: return "and";
+      case sig::OR: return "or";
+      case sig::IMPLY: return "imply";
+      case sig::EQUIV: return "equiv";
+      case sig::NOT: return "not";
+      case sig::XOR: return "xor";
       default: return string_of_sig(sig);
     }
   }
 
-  CUDA NI inline constexpr bool is_prefix(Sig sig) {
-    return sig == ZABS || sig == RABS || sig == ZMIN || sig == ZMAX || sig == RMIN || sig == RMAX
-      || sig == RSQRT || sig == REXP || sig == RLN || sig == RNROOT || sig == RLOG
-      || sig == RSIN || sig == RCOS || sig == RTAN || sig == RASIN || sig == RACOS || sig == RATAN
-      || sig == RSINH || sig == RCOSH || sig == RTANH || sig == RASINH || sig == RACOSH || sig == RATANH
-      || sig == FLOOR || sig == CEIL || sig == TRUNC || sig == INT2REAL || sig == BOOL2INT || sig == INT2BOOL
-      || sig == COMPLEMENT || sig == CARD || sig == HULL || sig == CONVEX || sig == ITE || sig == MAXIMIZE || sig == MINIMIZE;
+  CUDA NI inline constexpr bool is_prefix(SymID sig) {
+    return sig == sig::ZABS || sig == sig::RABS || sig == sig::ZMIN || sig == sig::ZMAX || sig == sig::RMIN || sig == sig::RMAX
+      || sig == sig::RSQRT || sig == sig::REXP || sig == sig::RLN || sig == sig::RNROOT || sig == sig::RLOG
+      || sig == sig::RSIN || sig == sig::RCOS || sig == sig::RTAN || sig == sig::RASIN || sig == sig::RACOS || sig == sig::RATAN
+      || sig == sig::RSINH || sig == sig::RCOSH || sig == sig::RTANH || sig == sig::RASINH || sig == sig::RACOSH || sig == sig::RATANH
+      || sig == sig::FLOOR || sig == sig::CEIL || sig == sig::TRUNC || sig == sig::INT2REAL || sig == sig::BOOL2INT || sig == sig::INT2BOOL
+      || sig == sig::COMPLEMENT || sig == sig::CARD || sig == sig::HULL || sig == sig::CONVEX || sig == sig::ITE || sig == sig::MAXIMIZE || sig == sig::MINIMIZE;
   }
 
-  /** Integer arithmetic function symbols (`ZNEG`...`ZEMOD`). */
-  CUDA NI inline constexpr bool is_z_arith(Sig sig) {
-    return sig >= ZNEG && sig <= ZEMOD;
+  /** Integer arithmetic function symbols (`sig::ZNEG`...`sig::ZEMOD`). */
+  CUDA NI inline constexpr bool is_z_arith(SymID sig) {
+    return sig >= sig::ZNEG && sig <= sig::ZEMOD;
   }
 
-  /** Real arithmetic function symbols (`RNEG`...`RATANH`). */
-  CUDA NI inline constexpr bool is_r_arith(Sig sig) {
-    return sig >= RNEG && sig <= RATANH;
+  /** Real arithmetic function symbols (`sig::RNEG`...`sig::RATANH`). */
+  CUDA NI inline constexpr bool is_r_arith(SymID sig) {
+    return sig >= sig::RNEG && sig <= sig::RATANH;
   }
 
   /** Conversion symbols between Booleans, integers and real numbers. */
-  CUDA NI inline constexpr bool is_conversion(Sig sig) {
-    return sig == FLOOR || sig == CEIL || sig == TRUNC || sig == INT2REAL || sig == BOOL2INT || sig == INT2BOOL;
+  CUDA NI inline constexpr bool is_conversion(SymID sig) {
+    return sig == sig::FLOOR || sig == sig::CEIL || sig == sig::TRUNC || sig == sig::INT2REAL || sig == sig::BOOL2INT || sig == sig::INT2BOOL;
   }
 
-  CUDA NI inline constexpr bool is_z_division(Sig sig) {
-    return sig == ZTDIV || sig == ZEDIV || sig == ZFDIV || sig == ZCDIV;
+  CUDA NI inline constexpr bool is_z_division(SymID sig) {
+    return sig == sig::ZTDIV || sig == sig::ZEDIV || sig == sig::ZFDIV || sig == sig::ZCDIV;
   }
 
-  CUDA NI inline constexpr bool is_z_modulus(Sig sig) {
-    return sig == ZTMOD || sig == ZEMOD || sig == ZFMOD || sig == ZCMOD;
+  CUDA NI inline constexpr bool is_z_modulus(SymID sig) {
+    return sig == sig::ZTMOD || sig == sig::ZEMOD || sig == sig::ZFMOD || sig == sig::ZCMOD;
   }
 
-  CUDA NI inline constexpr Sig corresponding_z_division(Sig sig) {
+  CUDA NI inline constexpr SymID corresponding_z_division(SymID sig) {
     switch(sig) {
-      case ZTMOD: return ZTDIV;
-      case ZEMOD: return ZEDIV;
-      case ZFMOD: return ZFDIV;
-      case ZCMOD: return ZCDIV;
+      case sig::ZTMOD: return sig::ZTDIV;
+      case sig::ZEMOD: return sig::ZEDIV;
+      case sig::ZFMOD: return sig::ZFDIV;
+      case sig::ZCMOD: return sig::ZCDIV;
       default:
         assert(false);
         return sig; // To silence compiler warning.
     }
   }
 
-  CUDA NI inline constexpr bool is_division(Sig sig) {
-    return sig == RDIV || is_z_division(sig);
+  CUDA NI inline constexpr bool is_division(SymID sig) {
+    return sig == sig::RDIV || is_z_division(sig);
   }
 
-  CUDA NI inline constexpr bool is_modulo(Sig sig) {
+  CUDA NI inline constexpr bool is_modulo(SymID sig) {
     return is_z_modulus(sig);
   }
 
-  CUDA NI inline constexpr bool is_associative(Sig sig) {
-    return sig == ZADD || sig == ZMUL || sig == RADD || sig == RMUL
-      || sig == ZMIN || sig == ZMAX || sig == RMIN || sig == RMAX
-      || sig == AND || sig == OR || sig == EQUIV || sig == XOR
-      || sig == UNION || sig == INTERSECTION;
+  CUDA NI inline constexpr bool is_associative(SymID sig) {
+    return sig == sig::ZADD || sig == sig::ZMUL || sig == sig::RADD || sig == sig::RMUL
+      || sig == sig::ZMIN || sig == sig::ZMAX || sig == sig::RMIN || sig == sig::RMAX
+      || sig == sig::AND || sig == sig::OR || sig == sig::EQUIV || sig == sig::XOR
+      || sig == sig::UNION || sig == sig::INTERSECTION;
   }
 
-  CUDA NI inline constexpr bool is_commutative(Sig sig) {
+  CUDA NI inline constexpr bool is_commutative(SymID sig) {
     // All operators defined in `is_associative` are also commutative for now.
-    return is_associative(sig) || sig == ZEQ || sig == REQ || sig == EQ;
+    return is_associative(sig) || sig == sig::ZEQ || sig == sig::REQ || sig == sig::EQ;
   }
 
-  CUDA NI inline constexpr bool is_z_comparison(Sig sig) {
-    return sig >= ZEQ && sig <= ZGT;
+  CUDA NI inline constexpr bool is_z_comparison(SymID sig) {
+    return sig >= sig::ZEQ && sig <= sig::ZGT;
   }
 
-  CUDA NI inline constexpr bool is_r_comparison(Sig sig) {
-    return sig >= REQ && sig <= RGT;
+  CUDA NI inline constexpr bool is_r_comparison(SymID sig) {
+    return sig >= sig::REQ && sig <= sig::RGT;
   }
 
-  /** Polymorphic comparisons (`EQ`, `NEQ`, `LEQ`, `GEQ`, `LT`, `GT`). */
-  CUDA NI inline constexpr bool is_polymorphic_comparison(Sig sig) {
-    return sig >= EQ && sig <= GT;
+  /** Polymorphic comparisons (`sig::EQ`, `sig::NEQ`, `sig::LEQ`, `sig::GEQ`, `sig::LT`, `sig::GT`). */
+  CUDA NI inline constexpr bool is_polymorphic_comparison(SymID sig) {
+    return sig >= sig::EQ && sig <= sig::GT;
   }
 
   /** Monomorphic comparisons over integers or real numbers. */
-  CUDA NI inline constexpr bool is_arithmetic_comparison(Sig sig) {
+  CUDA NI inline constexpr bool is_arithmetic_comparison(SymID sig) {
     return is_z_comparison(sig) || is_r_comparison(sig);
   }
 
-  CUDA NI inline constexpr bool is_logical(Sig sig) {
-    return sig == AND || sig == OR || sig == IMPLY || sig == EQUIV || sig == NOT || sig == XOR;
+  CUDA NI inline constexpr bool is_logical(SymID sig) {
+    return sig == sig::AND || sig == sig::OR || sig == sig::IMPLY || sig == sig::EQUIV || sig == sig::NOT || sig == sig::XOR;
   }
 
-  CUDA NI inline constexpr bool is_predicate(Sig sig) {
-    return sig == IN || sig == SUBSET || sig == SUBSETEQ || sig == SUPSET || sig == SUPSETEQ
+  CUDA NI inline constexpr bool is_predicate(SymID sig) {
+    return sig == sig::IN || sig == sig::SUBSET || sig == sig::SUBSETEQ || sig == sig::SUPSET || sig == sig::SUPSETEQ
       || is_arithmetic_comparison(sig) || is_polymorphic_comparison(sig);
   }
 
-  /** \return The sort of the result of the symbol `sig`, or `{}` if it depends on the sorts of its arguments (set functions and `ITE`). */
+  /** \return The sort of the result of the symbol `sig`, or `{}` if it depends on the sorts of its arguments (set functions and `sig::ITE`). */
   template <class Allocator>
-  CUDA NI std::optional<Sort<Allocator>> result_sort_of(Sig sig) {
+  CUDA NI std::optional<Sort<Allocator>> result_sort_of(SymID sig) {
     using sort_t = Sort<Allocator>;
-    if(is_z_arith(sig) || sig == FLOOR || sig == CEIL || sig == TRUNC || sig == BOOL2INT || sig == CARD) {
+    if(is_z_arith(sig) || sig == sig::FLOOR || sig == sig::CEIL || sig == sig::TRUNC || sig == sig::BOOL2INT || sig == sig::CARD) {
       return sort_t(sort_t::Int);
     }
-    if(is_r_arith(sig) || sig == INT2REAL) {
+    if(is_r_arith(sig) || sig == sig::INT2REAL) {
       return sort_t(sort_t::Real);
     }
-    if(is_predicate(sig) || is_logical(sig) || sig == CONVEX || sig == INT2BOOL || sig == MAXIMIZE || sig == MINIMIZE) {
+    if(is_predicate(sig) || is_logical(sig) || sig == sig::CONVEX || sig == sig::INT2BOOL || sig == sig::MAXIMIZE || sig == sig::MINIMIZE) {
       return sort_t(sort_t::Bool);
     }
     return {};
@@ -413,620 +767,766 @@ CUDA NI inline const char* string_of_sig(Sig sig) {
 }
 
 namespace battery {
+  /** A built-in symbol is printed with its notation (e.g., `+`), any other symbol with its name. */
   template<>
-  CUDA NI inline void print(const lala::Sig& sig) {
-    printf("%s", lala::string_of_sig(sig));
+  CUDA NI inline void print(const lala::SymID& s) {
+    if(lala::is_builtin(s)) {
+      printf("%s", lala::string_of_sig(s));
+    }
+    else {
+      s.print();
+    }
   }
 }
 
+/* ------------------------------------------------------------------------------------------- *
+ * 3. Terms and formulas: `Term` and `FormulaArena`
+ * ------------------------------------------------------------------------------------------- */
+
+/** A compact representation of formulas.
+ *
+ * A term (variable, constant, application, set, existential, ...) is a `Term`, 32 bits, read through its arena (`arena.child(t, i)`, `arena.op(t)`, ...).
+ * Variables, Booleans and small integers are immediate: their value is stored in the `Term` itself.
+ * The other terms are stored in a block of the arena: a header followed by their payload (e.g., the children of an application, which are `Term`s).
+ * Such a `Term` holds the offset of its block in the buffer of the arena; blocks start on an 8-byte boundary.
+ * Every `Term` also holds its kind (`TermKind`), so the kind is known without reading the arena.
+ *
+ * Differently from first-order logic, the existential quantifier does not have a subformula, i.e., we write \f$ \exists{x:Int} \land \exists{y:Int} \land x < y\f$.
+ * This semantics comes from "dynamic predicate logic" where a formula is interpreted in a context (here the abstract element).
+ *
+ * Holding the same `Term` of a block in several places is free, and the block is shared.
+ * Consequently, an in-place edit (`children_mut`, `set_op`) is visible through every `Term` of that block: only edit blocks you created and did not share.
+ * `==` on terms is identity (the same bits); the structural equality is `arena.equal(a, b)`. */
+
 namespace lala {
 
-/** `TFormula` represents the AST of a typed first-order logical formula.
-In our context, the type of a formula is an integer representing the UID of an abstract domain in which the formula should to be interpreted.
-It defaults to the value `UNTYPED` if the formula is not (yet) typed.
-By default, the types of integer and real number are supported.
-The supported symbols can be extended with the template parameter `ExtendedSig`.
-This extended signature can also be used for representing exactly constant such as real numbers using a string.
-The AST of a formula is represented by a variant, where each alternative is described below.
-We represent everything at the same level (term, formula, predicate, variable, constant).
-This is generally convenient when modelling to avoid creating intermediate boolean variables when reifying.
-We can have `x + (x > y \/ y > x + 4) >= 1`.
+/** The kind of a term, stored in the 3 low bits of every `Term` (`Term::kind`), and in the header of every block.
+ * The immediate kinds (`BOOL`, `INT`, `VAR`) are stored in the `Term` itself; the other kinds are stored in a block of a `FormulaArena`. */
+enum class TermKind : uint8_t {
+  BOOL = 0,     ///< A Boolean, immediate.
+  INT = 1,      ///< An integer in `[Term::MIN_INT, Term::MAX_INT]`, immediate.
+  VAR = 2,      ///< A variable, immediate: the payload is the identifier of its symbol.
+  BIG_INT = 3,  ///< An integer outside `[Term::MIN_INT, Term::MAX_INT]`. Block payload: an int64 (2 words).
+  REAL = 4,     ///< A real number approximated by the interval `[lb, ub]`. Block payload: 2 doubles (4 words).
+  SET = 5,      ///< `{l1..u1, ..., ln..un}`. Block payload: `Term[2n]`, the bounds of the intervals.
+  EXISTS = 6,   ///< `var x:sort`. No block payload: `x` and the sort are in the header.
+  APP = 7       ///< `op(c1, ..., cn)`, `op` is a built-in (`sig::`) or an extended symbol. Block payload: `Term[n]`.
+};
 
-Differently from first-order logic, the existential quantifier does not have a subformula, i.e., we write \f$ \exists{x:Int} \land \exists{y:Int} \land x < y\f$.
-This semantics comes from "dynamic predicate logic" where a formula is interpreted in a context (here the abstract element).
-(The exact connection of our framework to dynamic predicate logic is not yet perfectly clear.) */
-template<class Allocator, class ExtendedSig = battery::string<Allocator>>
-class TFormula {
+/** A term, 32 bits: its kind (`TermKind`, 3 low bits) and a 29-bit payload.
+ * Immediate terms are stored in the `Term` itself: Booleans (`BOOL`), integers in `[MIN_INT, MAX_INT]` (`INT`) and variables (`VAR`, the payload is the identifier of the symbol).
+ * Every other term is stored in a block of a `FormulaArena`, and the payload is the offset of the block in the buffer of the arena, in 8-byte units (blocks start on an 8-byte boundary).
+ * Hence the kind of a term is known without reading the arena. */
+class Term {
+  uint32_t bits;
+  CUDA constexpr explicit Term(uint32_t bits): bits(bits) {}
+  CUDA constexpr Term(TermKind kind, uint32_t payload): bits((payload << 3) | static_cast<uint32_t>(kind)) {}
+
+public:
+  static constexpr int32_t MIN_INT = -(1 << 28);
+  static constexpr int32_t MAX_INT = (1 << 28) - 1;
+  static constexpr uint32_t MAX_PAYLOAD = (1u << 29) - 1;
+  /** The maximal offset of a block, in 32-bit words (the arena holds at most 4 GiB). */
+  static constexpr size_t MAX_OFFSET = 2 * static_cast<size_t>(MAX_PAYLOAD);
+
+  /** The default term is `true`. */
+  CUDA constexpr Term(): Term(TermKind::BOOL, 1) {}
+
+  CUDA static constexpr Term from_bits(uint32_t b) { return Term(b); }
+
+  /** A block of kind `kind` at the (even) offset `offset`, in 32-bit words. */
+  CUDA static constexpr Term block(TermKind kind, size_t offset) {
+    assert(kind >= TermKind::BIG_INT && offset % 2 == 0 && offset <= MAX_OFFSET);
+    return Term(kind, static_cast<uint32_t>(offset / 2));
+  }
+
+  CUDA static constexpr Term var(SymID x) {
+    assert(x.is_valid() && static_cast<uint32_t>(x.id()) <= MAX_PAYLOAD);
+    return Term(TermKind::VAR, static_cast<uint32_t>(x.id()));
+  }
+
+  CUDA static constexpr Term boolean(bool b) {
+    return Term(TermKind::BOOL, static_cast<uint32_t>(b));
+  }
+
+  CUDA static constexpr bool fits_inline(logic_int v) {
+    return v >= MIN_INT && v <= MAX_INT;
+  }
+
+  /** \pre `fits_inline(v)`; use `FormulaArena::make_int` for any integer. */
+  CUDA static constexpr Term small_int(logic_int v) {
+    assert(fits_inline(v));
+    return Term((static_cast<uint32_t>(static_cast<int32_t>(v)) << 3) | static_cast<uint32_t>(TermKind::INT));
+  }
+
+  CUDA constexpr TermKind kind() const { return static_cast<TermKind>(bits & 7u); }
+  CUDA constexpr bool is_block() const { return kind() >= TermKind::BIG_INT; }
+  CUDA constexpr bool is_var() const { return kind() == TermKind::VAR; }
+  CUDA constexpr bool is_small_int() const { return kind() == TermKind::INT; }
+  CUDA constexpr bool is_bool() const { return kind() == TermKind::BOOL; }
+
+  /** The offset of the block in the buffer of its arena, in 32-bit words. */
+  CUDA constexpr size_t offset() const { assert(is_block()); return 2 * static_cast<size_t>(bits >> 3); }
+  CUDA constexpr SymID var() const { assert(is_var()); return SymID::from_id(static_cast<int>(bits >> 3)); }
+  CUDA constexpr bool boolean() const { assert(is_bool()); return (bits >> 3) != 0; }
+  /** Arithmetic right shift (defined since C++20) restores the sign. */
+  CUDA constexpr logic_int small_int_value() const { assert(is_small_int()); return static_cast<int32_t>(bits) >> 3; }
+  CUDA constexpr uint32_t raw() const { return bits; }
+
+  CUDA constexpr bool operator==(const Term& other) const { return bits == other.bits; }
+  CUDA constexpr bool operator!=(const Term& other) const { return bits != other.bits; }
+};
+
+static_assert(sizeof(Term) == 4);
+
+/** The header of a block, decoded from its first two words: `word0 = kind | n << 3` and `word1 = sym`. */
+struct BlockHeader {
+  TermKind kind;
+  /** APP: the arity. SET: the number of intervals. EXISTS: the code of the sort (4 bits per nesting level, see `FormulaArena`). */
+  uint32_t n;
+  /** APP: the operator. EXISTS: the variable. */
+  SymID sym;
+};
+
+/** The intervals of a set `{l1..u1, ..., ln..un}`, read from the bounds stored in its block: `intervals[i]` is the pair `(li, ui)`. */
+class SetIntervals {
+  battery::span<const Term> bounds;
+public:
+  CUDA explicit SetIntervals(battery::span<const Term> bounds): bounds(bounds) {}
+  CUDA size_t size() const { return bounds.size() / 2; }
+  CUDA bool empty() const { return bounds.empty(); }
+  CUDA battery::tuple<Term, Term> operator[](size_t i) const { return battery::make_tuple(bounds[2 * i], bounds[2 * i + 1]); }
+};
+
+/** The blocks of a formula, in a single buffer, and the roots of the formula: the formula is the conjunction of its roots (`true` if there is none).
+ * Every 32-bit word of the buffer is a `Term`; the header and the payload of a block are stored as raw bits (`Term::from_bits`).
+ * Hence the children of an application are a real array of `Term`, and `children()` is a span over the buffer, on the host and on the device.
+ * A `Term` remains valid when the buffer grows, but a span returned by `children()` does not survive a `make*` that reallocates the buffer.
+ * `compact()` moves the blocks: only the roots survive it.
+ * The construction functions are host-only. */
+template <class Allocator = battery::standard_allocator>
+class FormulaArena {
 public:
   using allocator_type = Allocator;
-  using this_type = TFormula<Allocator, ExtendedSig>;
-  using Sequence = battery::vector<this_type, Allocator>;
-  using Existential = battery::tuple<SymID, Sort<Allocator>>;
-  using LogicSet = logic_set<this_type>;
-  using Formula = battery::variant<
-    logic_bool, ///< Representation of Booleans.
-    logic_int, ///< Representation of integers.
-    logic_real, ///< Approximation of real numbers.
-    LogicSet, ///< Set of Booleans, integers, reals or sets.
-    SymID, ///< Logical variable
-    Existential,     ///< Existential quantifier
-    battery::tuple<Sig, Sequence>,  ///< ZADD, RSUB, ..., ZEQ, ..., AND, .., NOT
-    battery::tuple<ExtendedSig, Sequence>  ///< see above
-  >;
+  using this_type = FormulaArena<Allocator>;
+  using sort_type = Sort<Allocator>;
+  /** An existential `var x:sort`: the variable and its sort. */
+  using Existential = battery::tuple<SymID, sort_type>;
 
-  /** Index of Booleans in the variant type `Formula` (called kind below). */
-  static constexpr size_t B = 0;
-
-  /** Index of integers in the variant type `Formula` (called kind below). */
-  static constexpr size_t Z = B + 1;
-
-  /** Index of real numbers in the variant type `Formula` (called kind below). */
-  static constexpr size_t R = Z + 1;
-
-  /** Index of sets in the variant type `Formula` (called kind below). */
-  static constexpr size_t S = R + 1;
-
-  /** Index of logical variables in the variant type `Formula` (called kind below). */
-  static constexpr size_t LV = S + 1;
-
-  /** Index of existential quantifier in the variant type `Formula` (called kind below). */
-  static constexpr size_t E = LV + 1;
-
-  /** Index of n-ary operators in the variant type `Formula` (called kind below). */
-  static constexpr size_t Seq = E + 1;
-
-  /** Index of n-ary operators where the operator is an extended signature in the variant type `Formula` (called kind below). */
-  static constexpr size_t ESeq = Seq + 1;
+  /** The maximal arity of an application, and maximal number of intervals of a set. */
+  static constexpr uint32_t MAX_N = (1u << 29) - 1;
+  /** The maximal nesting of sorts (e.g., `Set of Set of Int` has depth 3). */
+  static constexpr int MAX_SORT_DEPTH = 7;
 
 private:
-  AType type_;
-  Formula formula;
+  battery::vector<Term, allocator_type> words;
+  battery::vector<Term, allocator_type> roots_;
 
-public:
-  /** By default, we initialize the formula to `true`. */
-  CUDA TFormula(): type_(UNTYPED), formula(Formula::template create<B>(true)) {}
-  CUDA TFormula(Formula&& formula): type_(UNTYPED), formula(std::move(formula)) {}
-  CUDA TFormula(AType uid, Formula&& formula): type_(uid), formula(std::move(formula)) {}
+  CUDA uint32_t word(size_t i) const { return words[i].raw(); }
 
-  CUDA TFormula(const this_type& other): type_(other.type_), formula(other.formula) {}
-  CUDA TFormula(this_type&& other): type_(other.type_), formula(std::move(other.formula)) {}
-
-  template <class Alloc2, class ExtendedSig2>
-  friend class TFormula;
-
-  template <class Alloc2, class ExtendedSig2>
-  CUDA NI TFormula(const TFormula<Alloc2, ExtendedSig2>& other, const Allocator& allocator = Allocator())
-    : type_(other.type_), formula(Formula::template create<B>(true))
-  {
-    switch(other.formula.index()) {
-      case B: formula = Formula::template create<B>(other.b()); break;
-      case Z: formula = Formula::template create<Z>(other.z()); break;
-      case R: formula = Formula::template create<R>(other.r()); break;
-      case S: formula = Formula::template create<S>(LogicSet(other.s(), allocator));
-        break;
-      case LV: formula = Formula::template create<LV>(other.lv()); break;
-      case E: formula = Formula::template create<E>(
-        battery::make_tuple(
-          battery::get<0>(other.exists()),
-          Sort<Allocator>(battery::get<1>(other.exists()), allocator)));
-        break;
-      case Seq:
-        formula = Formula::template create<Seq>(
-          battery::make_tuple(
-            other.sig(),
-            Sequence(other.seq(), allocator)));
-          break;
-      case ESeq:
-        formula = Formula::template create<ESeq>(
-          battery::make_tuple(
-            ExtendedSig(other.esig(), allocator),
-            Sequence(other.eseq(), allocator)));
-          break;
-      default: printf("print: formula not handled.\n"); assert(false); break;
+  /** Ensure that `extra` more elements can be pushed in `v` without reallocation; grows by 1.5x to bound the unused capacity. */
+  static void ensure_capacity(battery::vector<Term, allocator_type>& v, size_t extra) {
+    size_t needed = v.size() + extra;
+    if(needed > v.capacity()) {
+      size_t grown = v.capacity() + v.capacity() / 2;
+      v.reserve(grown > needed ? grown : needed);
     }
   }
 
-  CUDA void swap(this_type& other) {
-    ::battery::swap(type_, other.type_);
-    ::battery::swap(formula, other.formula);
+  void push_word(uint32_t w) {
+    words.push_back(Term::from_bits(w));
   }
 
-  CUDA this_type& operator=(const this_type& rhs) {
-    this_type(rhs).swap(*this);
-    return *this;
+  /** The first word of a block that `compact()` has moved. `BOOL` is never the kind of a block. */
+  static constexpr uint32_t FORWARDED = static_cast<uint32_t>(TermKind::BOOL);
+
+  /** Push the header of a block and return the term stored in the block; the capacity must have been ensured before.
+   * Every block has an even size, so the buffer always has an even size and every block starts on an 8-byte boundary. */
+  Term push_header(TermKind kind, uint32_t n, int sym) {
+    assert(fits_n(n));
+    assert(words.size() % 2 == 0);
+    Term res = Term::block(kind, words.size());
+    push_word(static_cast<uint32_t>(kind) | (n << 3));
+    push_word(static_cast<uint32_t>(sym));
+    return res;
   }
 
-  CUDA this_type& operator=(this_type&& rhs) {
-    this_type(std::move(rhs)).swap(*this);
-    return *this;
+  /** An application with an odd number of children is followed by one padding word. */
+  void push_padding(size_t n) {
+    if(n % 2 == 1) {
+      push_word(0);
+    }
   }
 
-  CUDA Formula& data() { return formula; }
-  CUDA const Formula& data() const { return formula; }
-  CUDA AType type() const { return type_; }
-  CUDA void type_as(AType ty) {
-    type_ = ty;
+  /** The size of a block in 32-bit words, padding included (always even). */
+  CUDA static size_t size_of(TermKind kind, uint32_t n) {
+    switch(kind) {
+      case TermKind::APP: return 2 + n + (n % 2);
+      case TermKind::SET: return 2 + 2 * static_cast<size_t>(n);
+      case TermKind::EXISTS: return 2;
+      case TermKind::BIG_INT: return 4;
+      case TermKind::REAL: return 6;
+      default: assert(false); return 2;
+    }
   }
 
-  CUDA constexpr bool is_untyped() const {
-    return type() == UNTYPED;
+  static uint32_t encode_sort(const sort_type& sort) {
+    uint32_t code = 0;
+    int depth = 0;
+    for(const sort_type* s = &sort; s != nullptr; s = s->sub.get()) {
+      assert(depth < MAX_SORT_DEPTH);
+      code |= (static_cast<uint32_t>(s->tag) + 1) << (4 * depth);
+      ++depth;
+    }
+    return code;
   }
 
-  /** \return The sort of the formula when it can be determined without an environment:
-   *   - Constants.
-   *   - Existential quantifiers: the sort of the quantified variable.
-   *   - Symbols with a fixed result sort (see `result_sort_of`), otherwise the sort of (one of) the arguments of set functions and `ITE`.
-   * Logical variables and extended symbols have no sort here (`{}`). */
-  CUDA NI std::optional<Sort<allocator_type>> sort() const {
-    using sort_t = Sort<allocator_type>;
-    switch(formula.index()) {
-      case B: return sort_t(sort_t::Bool);
-      case Z: return sort_t(sort_t::Int);
-      case R: return sort_t(sort_t::Real);
-      case S: {
-        if(s().empty()) {
-          return {}; // Impossible to get the sort of the empty set.
-        }
-        for(int i = 0; i < s().size(); ++i) {
-          auto subsort = battery::get<0>(s()[i]).sort();
-          if(!subsort.has_value()) {
-            subsort = battery::get<1>(s()[i]).sort();
-          }
-          if(subsort.has_value()) {
-            return sort_t(sort_t::Set, std::move(*subsort) , s().get_allocator());
-          }
-        }
-        break;
+  static sort_type decode_sort(uint32_t code, const allocator_type& alloc) {
+    int depth = 0;
+    while(depth < MAX_SORT_DEPTH && ((code >> (4 * depth)) & 15) != 0) { ++depth; }
+    assert(depth > 0);
+    auto tag_at = [&](int i) { return static_cast<typename sort_type::Tag>(((code >> (4 * i)) & 15) - 1); };
+    sort_type s(tag_at(depth - 1));
+    for(int i = depth - 2; i >= 0; --i) {
+      s = sort_type(tag_at(i), std::move(s), alloc);
+    }
+    return s;
+  }
+
+public:
+  CUDA FormulaArena(const allocator_type& alloc = allocator_type()): words(alloc), roots_(alloc) {}
+  FormulaArena(const this_type&) = default;
+  FormulaArena(this_type&&) = default;
+  this_type& operator=(const this_type&) = default;
+  this_type& operator=(this_type&&) = default;
+
+  CUDA allocator_type get_allocator() const { return words.get_allocator(); }
+
+  /** \return `true` if `n` children (or intervals) fit in the header of a block. */
+  CUDA static constexpr bool fits_n(size_t n) { return n <= MAX_N; }
+
+  /** \return `true` if the depth of `sort` is at most `MAX_SORT_DEPTH`. */
+  static bool fits_sort(const sort_type& sort) {
+    int depth = 0;
+    for(const sort_type* s = &sort; s != nullptr; s = s->sub.get()) { ++depth; }
+    return depth <= MAX_SORT_DEPTH;
+  }
+
+  /* --- Construction (host) --- */
+
+  CUDA static constexpr Term make_true() { return Term::boolean(true); }
+  CUDA static constexpr Term make_false() { return Term::boolean(false); }
+  CUDA static constexpr Term make_bool(bool b) { return Term::boolean(b); }
+  CUDA static constexpr Term make_var(SymID x) { return Term::var(x); }
+
+  /** `op(children...)`. If `flatten` and `op` is a built-in associative symbol, the children `op(...)` are merged into the new application. */
+  Term make(SymID op, battery::span<const Term> children, bool flatten = true) {
+    assert(op.is_valid());
+    bool merge = flatten && ::lala::is_builtin(op) && is_associative(op);
+    size_t n = children.size();
+    if(merge) {
+      n = 0;
+      for(Term c : children) {
+        n += is_app_of(c, op) ? arity(c) : 1;
       }
-      case E: return battery::get<1>(exists());
-      case Seq: {
-        auto res = result_sort_of<allocator_type>(sig());
+    }
+    // `children` might be a span over `words` (e.g. the children of another application): we compute its position before the buffer is reallocated.
+    const Term* base = words.data();
+    bool aliased = words.size() > 0 && children.data() >= base && children.data() < base + words.size();
+    size_t alias_offset = aliased ? static_cast<size_t>(children.data() - base) : 0;
+    ensure_capacity(words, size_of(TermKind::APP, static_cast<uint32_t>(n)));
+    const Term* src = aliased ? words.data() + alias_offset : children.data();
+    Term res = push_header(TermKind::APP, static_cast<uint32_t>(n), op.id());
+    for(size_t i = 0; i < children.size(); ++i) {
+      Term c = src[i];
+      if(merge && is_app_of(c, op)) {
+        size_t first = c.offset() + 2;
+        size_t k = arity(c);
+        for(size_t j = 0; j < k; ++j) {
+          words.push_back(words[first + j]);
+        }
+      }
+      else {
+        words.push_back(c);
+      }
+    }
+    push_padding(n);
+    return res;
+  }
+
+  Term make(SymID op, std::initializer_list<Term> children, bool flatten = true) {
+    return make(op, battery::span<const Term>(children.begin(), children.size()), flatten);
+  }
+
+  /** A set of intervals, given by their bounds: `bounds = {l1, u1, l2, u2, ...}`. */
+  Term make_set(battery::span<const Term> bounds) {
+    assert(bounds.size() % 2 == 0);
+    const Term* base = words.data();
+    bool aliased = words.size() > 0 && bounds.data() >= base && bounds.data() < base + words.size();
+    size_t alias_offset = aliased ? static_cast<size_t>(bounds.data() - base) : 0;
+    ensure_capacity(words, 2 + bounds.size());
+    const Term* src = aliased ? words.data() + alias_offset : bounds.data();
+    Term res = push_header(TermKind::SET, static_cast<uint32_t>(bounds.size() / 2), 0);
+    for(size_t i = 0; i < bounds.size(); ++i) {
+      words.push_back(src[i]);
+    }
+    return res;
+  }
+
+  Term make_set(std::initializer_list<Term> bounds) {
+    return make_set(battery::span<const Term>(bounds.begin(), bounds.size()));
+  }
+
+  template <class Alloc2>
+  Term make_exists(SymID x, const Sort<Alloc2>& sort) {
+    assert(x.is_valid());
+    ensure_capacity(words, 2);
+    return push_header(TermKind::EXISTS, encode_sort(sort_type(sort, get_allocator())), x.id());
+  }
+
+  /** Any integer: immediate if it fits in a `Term`, otherwise in a block. */
+  Term make_int(logic_int v) {
+    if(Term::fits_inline(v)) {
+      return Term::small_int(v);
+    }
+    ensure_capacity(words, 4);
+    Term res = push_header(TermKind::BIG_INT, 0, 0);
+    uint64_t bits;
+    std::memcpy(&bits, &v, sizeof(bits));
+    push_word(static_cast<uint32_t>(bits));
+    push_word(static_cast<uint32_t>(bits >> 32));
+    return res;
+  }
+
+  Term make_real(double lb, double ub) {
+    ensure_capacity(words, 6);
+    Term res = push_header(TermKind::REAL, 0, 0);
+    for(double d : {lb, ub}) {
+      uint64_t bits;
+      std::memcpy(&bits, &d, sizeof(bits));
+      push_word(static_cast<uint32_t>(bits));
+      push_word(static_cast<uint32_t>(bits >> 32));
+    }
+    return res;
+  }
+
+  /** A deep copy of `term`, a term of `other` (possibly this arena), into this arena. Shared blocks are copied as many times as they occur. */
+  template <class Alloc2>
+  Term copy_from(const FormulaArena<Alloc2>& other, Term term) {
+    if(!term.is_block()) {
+      return term;
+    }
+    switch(term.kind()) {
+      case TermKind::BIG_INT: return make_int(other.int_value(term));
+      case TermKind::REAL: return make_real(battery::get<0>(other.real(term)), battery::get<1>(other.real(term)));
+      case TermKind::EXISTS: return make_exists(other.exists_var(term), other.exists_sort(term));
+      case TermKind::SET:
+      case TermKind::APP: {
+        // The children are read by index: `other` might be this arena, whose buffer can be reallocated by the copies.
+        size_t k = other.children(term).size();
+        battery::vector<Term, allocator_type> copied(get_allocator());
+        copied.reserve(k);
+        for(size_t i = 0; i < k; ++i) {
+          copied.push_back(copy_from(other, other.child(term, i)));
+        }
+        battery::span<const Term> cs(copied.data(), copied.size());
+        return term.kind() == TermKind::SET ? make_set(cs) : make(other.op(term), cs, false);
+      }
+      default: assert(false); return term;
+    }
+  }
+
+  /* --- Roots --- */
+
+  /** Add `term` to the conjunction of the roots. If `flatten` and `term` is a conjunction, it is split into several roots. */
+  void push_root(Term term, bool flatten = true) {
+    if(flatten && is_app_of(term, sig::AND)) {
+      size_t first = term.offset() + 2;
+      size_t k = arity(term);
+      for(size_t i = 0; i < k; ++i) {
+        push_root(words[first + i], true);
+      }
+    }
+    else {
+      ensure_capacity(roots_, 1);
+      roots_.push_back(term);
+    }
+  }
+
+  CUDA battery::span<const Term> roots() const { return battery::span<const Term>(roots_.data(), roots_.size()); }
+  CUDA battery::span<Term> roots_mut() { return battery::span<Term>(roots_.data(), roots_.size()); }
+
+  /** Replace the roots by `new_roots` (they are not flattened). */
+  void set_roots(battery::span<const Term> new_roots) {
+    battery::vector<Term, allocator_type> rs(get_allocator());
+    rs.reserve(new_roots.size());
+    for(Term root : new_roots) { rs.push_back(root); }
+    roots_ = std::move(rs);
+  }
+
+  void clear_roots() { roots_ = battery::vector<Term, allocator_type>(get_allocator()); }
+
+  /* --- Reading (host and device) --- */
+
+  CUDA BlockHeader header(Term term) const {
+    uint32_t w0 = word(term.offset());
+    return BlockHeader{static_cast<TermKind>(w0 & 7u), w0 >> 3, SymID::from_id(static_cast<int>(word(term.offset() + 1)))};
+  }
+
+  CUDA bool is_app(Term term) const { return term.kind() == TermKind::APP; }
+  CUDA bool is_app_of(Term term, SymID op) const { return is_app(term) && this->op(term) == op; }
+  CUDA bool is_set(Term term) const { return term.kind() == TermKind::SET; }
+  CUDA bool is_exists(Term term) const { return term.kind() == TermKind::EXISTS; }
+  CUDA bool is_real(Term term) const { return term.kind() == TermKind::REAL; }
+  /** Integers, immediate or in a block. */
+  CUDA bool is_int(Term term) const { return term.kind() == TermKind::INT || term.kind() == TermKind::BIG_INT; }
+
+  /** APP: the number of children. SET: the number of intervals. */
+  CUDA uint32_t arity(Term term) const { return word(term.offset()) >> 3; }
+
+  /** APP: the operator. */
+  CUDA SymID op(Term term) const { assert(is_app(term)); return SymID::from_id(static_cast<int>(word(term.offset() + 1))); }
+
+  /** APP: its `n` children. SET: the `2n` bounds of its intervals. */
+  CUDA battery::span<const Term> children(Term term) const {
+    BlockHeader h = header(term);
+    assert(h.kind == TermKind::APP || h.kind == TermKind::SET);
+    size_t k = h.kind == TermKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
+    return battery::span<const Term>(words.data() + term.offset() + 2, k);
+  }
+
+  /** The `i`-th child of `term` if it is an application, or its `i`-th bound if it is a set. */
+  CUDA Term child(Term term, size_t i) const { return children(term)[i]; }
+
+  /** A descendant of `term`: `child(term, i, j, ...)` is `child(child(term, i), j, ...)`, e.g., `child(term, 1, 0)` is the first child of the second child of `term`. */
+  template <class... Is>
+    requires (std::is_integral_v<Is> && ...)
+  CUDA Term child(Term term, size_t i, size_t j, Is... is) const {
+    return child(child(term, i), j, is...);
+  }
+
+  /** SET: its intervals. */
+  CUDA SetIntervals set_intervals(Term term) const { assert(is_set(term)); return SetIntervals(children(term)); }
+
+  /** APP: `true` if the operator is a built-in symbol (`sig::`), whose meaning is known. */
+  CUDA bool is_builtin(Term term) const { return is_app(term) && ::lala::is_builtin(op(term)); }
+  /** An application of a built-in symbol to one argument: its callers dispatch on the meaning of the symbol. */
+  CUDA bool is_unary(Term term) const { return is_builtin(term) && arity(term) == 1; }
+  /** An application of a built-in symbol to two arguments: its callers dispatch on the meaning of the symbol. */
+  CUDA bool is_binary(Term term) const { return is_builtin(term) && arity(term) == 2; }
+
+  /** A Boolean, an integer, a real number or a set. */
+  CUDA bool is_constant(Term term) const { return term.is_bool() || is_int(term) || is_real(term) || is_set(term); }
+  /** `true`, or an integer different from 0. */
+  CUDA bool is_true(Term term) const { return (term.is_bool() && term.boolean()) || (is_int(term) && int_value(term) != 0); }
+  /** `false`, or the integer 0. */
+  CUDA bool is_false(Term term) const { return (term.is_bool() && !term.boolean()) || (is_int(term) && int_value(term) == 0); }
+  /** \pre A Boolean (`false` is 0, `true` is 1) or an integer. */
+  CUDA logic_int to_z(Term term) const {
+    assert(term.is_bool() || is_int(term));
+    return term.is_bool() ? (term.boolean() ? 1 : 0) : int_value(term);
+  }
+
+  CUDA SymID exists_var(Term term) const { assert(is_exists(term)); return header(term).sym; }
+  CUDA uint32_t exists_sort_code(Term term) const { assert(is_exists(term)); return arity(term); }
+  sort_type exists_sort(Term term) const { return decode_sort(exists_sort_code(term), get_allocator()); }
+  Existential exists(Term term) const { return battery::make_tuple(exists_var(term), exists_sort(term)); }
+
+  /** The sort of `term` when it can be determined without an environment: never for a variable or an extended symbol. */
+  std::optional<sort_type> sort(Term term) const {
+    switch(term.kind()) {
+      case TermKind::BOOL: return sort_type(sort_type::Bool);
+      case TermKind::INT:
+      case TermKind::BIG_INT: return sort_type(sort_type::Int);
+      case TermKind::REAL: return sort_type(sort_type::Real);
+      case TermKind::VAR: return {};
+      case TermKind::EXISTS: return exists_sort(term);
+      case TermKind::SET: {
+        for(Term bound : children(term)) {
+          auto subsort = sort(bound);
+          if(subsort.has_value()) {
+            return sort_type(sort_type::Set, std::move(*subsort), get_allocator());
+          }
+        }
+        return {};
+      }
+      case TermKind::APP: {
+        SymID sym = op(term);
+        if(!::lala::is_builtin(sym)) {
+          return {};
+        }
+        auto res = result_sort_of<Allocator>(sym);
         if(res.has_value()) {
           return res;
         }
-        // The sort of `ITE(c, a, b)` is the sort of `a` or `b`; the sort of set functions is the sort of (one of) their arguments.
-        for(int i = (sig() == ITE ? 1 : 0); i < seq().size(); ++i) {
-          auto subsort = seq(i).sort();
+        for(size_t i = (sym == sig::ITE ? 1 : 0); i < arity(term); ++i) {
+          auto subsort = sort(child(term, i));
           if(subsort.has_value()) {
             return subsort;
           }
         }
-        break;
+        return {};
       }
     }
     return {};
   }
 
-  CUDA static this_type make_true() { return TFormula(); }
-  CUDA static this_type make_false() { return TFormula(Formula::template create<B>(false)); }
-
-  CUDA static this_type make_bool(logic_bool b, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<B>(b));
+  CUDA logic_int int_value(Term term) const {
+    assert(is_int(term));
+    if(term.is_small_int()) {
+      return term.small_int_value();
+    }
+    uint64_t bits = static_cast<uint64_t>(word(term.offset() + 2)) | (static_cast<uint64_t>(word(term.offset() + 3)) << 32);
+    logic_int v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
   }
 
-  CUDA static this_type make_z(logic_int i, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<Z>(i));
+  CUDA logic_real real(Term term) const {
+    assert(is_real(term));
+    double d[2];
+    for(int i = 0; i < 2; ++i) {
+      uint64_t bits = static_cast<uint64_t>(word(term.offset() + 2 + 2*i)) | (static_cast<uint64_t>(word(term.offset() + 3 + 2*i)) << 32);
+      memcpy(&d[i], &bits, sizeof(double));
+    }
+    return battery::make_tuple(d[0], d[1]);
   }
 
-  /** Create a term representing a real number which is approximated by interval [lb..ub].
-      By default the real number is supposedly over-approximated. */
-  CUDA static this_type make_real(double lb, double ub, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<R>(battery::make_tuple(lb, ub)));
+  /** The number of bytes of the blocks (the roots are not included). */
+  CUDA size_t bytes() const { return words.size() * sizeof(Term); }
+  CUDA size_t capacity_bytes() const { return words.capacity() * sizeof(Term); }
+  CUDA size_t roots_bytes() const { return roots_.size() * sizeof(Term); }
+
+  /* --- In-place edits (pre: the block is not shared) --- */
+
+  /** Overwrite the children of an application (or the bounds of a set); a child can be replaced by any `Term`. */
+  CUDA battery::span<Term> children_mut(Term term) {
+    BlockHeader h = header(term);
+    assert(h.kind == TermKind::APP || h.kind == TermKind::SET);
+    size_t k = h.kind == TermKind::SET ? 2 * static_cast<size_t>(h.n) : h.n;
+    return battery::span<Term>(words.data() + term.offset() + 2, k);
   }
 
-  CUDA static this_type make_real(logic_real r, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<R>(r));
+  CUDA void set_op(Term term, SymID op) {
+    assert(is_app(term) && op.is_valid());
+    words[term.offset() + 1] = Term::from_bits(static_cast<uint32_t>(op.id()));
   }
 
-  CUDA static this_type make_set(LogicSet set, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<S>(std::move(set)));
+  /* --- Memory --- */
+
+  void reserve(size_t num_words, size_t num_roots) {
+    words.reserve(num_words);
+    roots_.reserve(num_roots);
   }
 
-  CUDA static this_type make_lvar(AType ty, SymID lvar) {
-    return this_type(ty, Formula::template create<LV>(std::move(lvar)));
+  /** Remove the unused capacity of the buffers. */
+  void shrink_to_fit() {
+    words.shrink_to_fit();
+    roots_.shrink_to_fit();
   }
 
-  CUDA static this_type make_exists(AType ty, SymID lvar, Sort<Allocator> ctype) {
-    return this_type(ty, Formula::template create<E>(battery::make_tuple(std::move(lvar), std::move(ctype))));
+  /** Keep only the blocks reachable from the roots, move them, and update the roots.
+   * A block shared by several parents stays shared. Every `Term` held outside the roots is invalidated.
+   * The reachable blocks are copied into a new buffer (Cheney's algorithm), each copied block leaving a forwarding marker in the old buffer. */
+  void compact() {
+    battery::vector<Term, allocator_type> to(get_allocator());
+    auto forward = [&](Term term) -> Term {
+      if(!term.is_block()) {
+        return term;
+      }
+      size_t o = term.offset();
+      uint32_t w0 = words[o].raw();
+      if((w0 & 7u) == FORWARDED) {
+        return words[o + 1];
+      }
+      size_t size = size_of(static_cast<TermKind>(w0 & 7u), w0 >> 3);
+      ensure_capacity(to, size);
+      Term moved = Term::block(term.kind(), to.size());
+      for(size_t i = 0; i < size; ++i) {
+        to.push_back(words[o + i]);
+      }
+      words[o] = Term::from_bits(FORWARDED);
+      words[o + 1] = moved;
+      return moved;
+    };
+    for(size_t i = 0; i < roots_.size(); ++i) {
+      roots_[i] = forward(roots_[i]);
+    }
+    size_t scan = 0;
+    while(scan < to.size()) {
+      uint32_t w0 = to[scan].raw();
+      TermKind k = static_cast<TermKind>(w0 & 7u);
+      uint32_t n = w0 >> 3;
+      if(k == TermKind::APP || k == TermKind::SET) {
+        size_t num_children = k == TermKind::SET ? 2 * static_cast<size_t>(n) : n;
+        for(size_t j = 0; j < num_children; ++j) {
+          Term term = forward(to[scan + 2 + j]);
+          to[scan + 2 + j] = term;
+        }
+      }
+      scan += size_of(k, n);
+    }
+    words = std::move(to);
   }
 
-  /** If `flatten` is `true` it will try to merge the children together to avoid nested formula. */
-  CUDA NI static this_type make_nary(Sig sig, Sequence children, AType atype = UNTYPED, bool flatten=true)
-  {
-    if(is_associative(sig) && flatten) {
-      Sequence seq{children.get_allocator()};
-      for(size_t i = 0; i < children.size(); ++i) {
-        if(children[i].is(Seq) && children[i].sig() == sig && children[i].type() == atype) {
-          for(size_t j = 0; j < children[i].seq().size(); ++j) {
-            seq.push_back(std::move(children[i].seq(j)));
+  /* --- Comparison and printing --- */
+
+  /** Structural equality of `a` in this arena and `b` in `other`. */
+  template <class Alloc2>
+  bool equal(Term a, const FormulaArena<Alloc2>& other, Term b) const {
+    if(a.kind() != b.kind()) {
+      return false;
+    }
+    if(!a.is_block()) {
+      return a == b;
+    }
+    BlockHeader ha = header(a);
+    BlockHeader hb = other.header(b);
+    if(ha.kind != hb.kind || ha.n != hb.n) {
+      return false;
+    }
+    switch(ha.kind) {
+      case TermKind::APP:
+      case TermKind::SET: {
+        if(ha.kind == TermKind::APP && ha.sym != hb.sym) {
+          return false;
+        }
+        auto ca = children(a);
+        auto cb = other.children(b);
+        for(size_t i = 0; i < ca.size(); ++i) {
+          if(!equal(ca[i], other, cb[i])) {
+            return false;
           }
         }
-        else {
-          seq.push_back(std::move(children[i]));
-        }
+        return true;
       }
-      return this_type(atype, Formula::template create<Seq>(battery::make_tuple(sig, std::move(seq))));
+      case TermKind::EXISTS: return ha.sym == hb.sym;
+      case TermKind::BIG_INT: return int_value(a) == other.int_value(b);
+      case TermKind::REAL: return real(a) == other.real(b);
+      default: assert(false); return false;
+    }
+  }
+
+  bool equal(Term a, Term b) const { return equal(a, *this, b); }
+
+  /** Print `term` (prefixed by `% ` if `top_level`, as a comment in the output of a solver). */
+  void print(Term term, bool top_level = false) const {
+    if(top_level) {
+      printf("%% ");
+    }
+    switch(term.kind()) {
+      case TermKind::BOOL: printf("%s", term.boolean() ? "true" : "false"); break;
+      case TermKind::INT: printf("%lld", term.small_int_value()); break;
+      case TermKind::VAR: term.var().print(); break;
+      case TermKind::BIG_INT: printf("%lld", int_value(term)); break;
+      case TermKind::REAL: {
+        auto [lb, ub] = real(term);
+        if(lb == ub) { printf("%.50lf", lb); }
+        else { printf("[%.50lf..%.50lf]", lb, ub); }
+        break;
+      }
+      case TermKind::SET: {
+        auto bounds = children(term);
+        printf("{");
+        for(size_t i = 0; i < bounds.size(); i += 2) {
+          if(equal(bounds[i], bounds[i + 1])) {
+            print(bounds[i]);
+          }
+          else {
+            printf("[");
+            print(bounds[i]);
+            printf("..");
+            print(bounds[i + 1]);
+            printf("]");
+          }
+          if(i + 2 < bounds.size()) {
+            printf(", ");
+          }
+        }
+        printf("}");
+        break;
+      }
+      case TermKind::EXISTS: {
+        printf("var ");
+        exists_var(term).print();
+        printf(":");
+        exists_sort(term).print();
+        break;
+      }
+      case TermKind::APP: print_app(term, top_level); break;
+    }
+  }
+
+  /** Print the formula: the conjunction of the roots. */
+  void print() const {
+    if(roots_.size() == 0) {
+      printf("%% true");
+    }
+    else if(roots_.size() == 1) {
+      print(roots_[0], true);
     }
     else {
-      return this_type(atype, Formula::template create<Seq>(battery::make_tuple(sig, std::move(children))));
+      printf("%% ");
+      printf("(");
+      for(size_t i = 0; i < roots_.size(); ++i) {
+        print(roots_[i]);
+        if(i + 1 < roots_.size()) {
+          printf(" ∧ \n%% ");
+        }
+      }
+      printf(")");
     }
-    /** The following code leads to bugs (accap_a4 segfaults, wordpress7_500 gives wrong answers).
-     * I don't know why, but it seems that the simplification is not always correct, perhaps in reified context?
-     * Or perhaps it is a question of atype? */
-    // if(seq.size() == 0) {
-    //   if(sig == AND) return make_true();
-    //   if(sig == OR) return make_false();
-    // }
-    // if(seq.size() == 1 && (sig == AND || sig == OR)) {
-    //   return std::move(seq[0]);
-    // }
-  }
-
-  CUDA static this_type make_unary(Sig sig, TFormula child, AType atype = UNTYPED, const Allocator& allocator = Allocator()) {
-    return make_nary(sig, Sequence({std::move(child)}, allocator), atype);
-  }
-
-  CUDA static this_type make_binary(TFormula lhs, Sig sig, TFormula rhs, AType atype = UNTYPED, const Allocator& allocator = Allocator(), bool flatten=true) {
-    return make_nary(sig, Sequence({std::move(lhs), std::move(rhs)}, allocator), atype, flatten);
-  }
-
-  CUDA static this_type make_nary(ExtendedSig esig, Sequence children, AType atype = UNTYPED) {
-    return this_type(atype, Formula::template create<ESeq>(battery::make_tuple(std::move(esig), std::move(children))));
-  }
-
-  CUDA size_t index() const {
-    return formula.index();
-  }
-
-  CUDA bool is(size_t kind) const {
-    return formula.index() == kind;
-  }
-
-  CUDA bool is_true() const {
-    return (is(B) && b()) || (is(Z) && z() != 0);
-  }
-
-  CUDA bool is_false() const {
-    return (is(B) && !b()) || (is(Z) && z() == 0);
-  }
-
-  CUDA logic_int to_z() const {
-    assert(is(B) || is(Z));
-    return (is(B) ? (b() ? 1 : 0) : z());
-  }
-
-  CUDA bool is_constant() const {
-    return is(B) || is(Z) || is(R) || is(S);
-  }
-
-  CUDA bool is_variable() const {
-    return is(LV);
-  }
-
-  CUDA bool is_unary() const {
-    return is(Seq) && seq().size() == 1;
-  }
-
-  CUDA bool is_binary() const {
-    return is(Seq) && seq().size() == 2;
-  }
-
-  CUDA logic_bool b() const {
-    return battery::get<B>(formula);
-  }
-
-  CUDA logic_int z() const {
-    return battery::get<Z>(formula);
-  }
-
-  CUDA const logic_real& r() const {
-    return battery::get<R>(formula);
-  }
-
-  CUDA const LogicSet& s() const {
-    return battery::get<S>(formula);
-  }
-
-  CUDA const SymID& lv() const {
-    return battery::get<LV>(formula);
-  }
-
-  CUDA const Existential& exists() const {
-    return battery::get<E>(formula);
-  }
-
-  CUDA Sig sig() const {
-    return battery::get<0>(battery::get<Seq>(formula));
-  }
-
-  CUDA NI bool is_logical() const {
-    if(is(Seq)) {
-      return ::lala::is_logical(sig());
-    }
-    return false;
-  }
-
-  CUDA NI bool is_predicate() const {
-    if(is(Seq)) {
-      return ::lala::is_predicate(sig());
-    }
-    return false;
-  }
-
-  CUDA NI bool is_comparison() const {
-    if(is(Seq)) {
-      Sig s = sig();
-      return is_arithmetic_comparison(s);
-    }
-    return false;
-  }
-
-  CUDA const ExtendedSig& esig() const {
-    return battery::get<0>(battery::get<ESeq>(formula));
-  }
-
-  CUDA const Sequence& seq() const {
-    return battery::get<1>(battery::get<Seq>(formula));
-  }
-
-  CUDA const this_type& seq(size_t i) const {
-    return seq()[i];
-  }
-
-  CUDA const Sequence& eseq() const {
-    return battery::get<1>(battery::get<ESeq>(formula));
-  }
-
-  CUDA const this_type& eseq(size_t i) const {
-    return eseq()[i];
-  }
-
-  CUDA logic_bool& b() {
-    return battery::get<B>(formula);
-  }
-
-  CUDA logic_int& z() {
-    return battery::get<Z>(formula);
-  }
-
-  CUDA logic_real& r() {
-    return battery::get<R>(formula);
-  }
-
-  CUDA LogicSet& s() {
-    return battery::get<S>(formula);
-  }
-
-  CUDA Sig& sig() {
-    return battery::get<0>(battery::get<Seq>(formula));
-  }
-
-  CUDA ExtendedSig& esig() {
-    return battery::get<0>(battery::get<ESeq>(formula));
-  }
-
-  CUDA Sequence& seq() {
-    return battery::get<1>(battery::get<Seq>(formula));
-  }
-
-  CUDA this_type& seq(size_t i) {
-    return seq()[i];
-  }
-
-  CUDA Sequence& eseq() {
-    return battery::get<1>(battery::get<ESeq>(formula));
-  }
-
-  CUDA this_type& eseq(size_t i) {
-    return eseq()[i];
-  }
-
-  CUDA NI this_type map_sig(Sig sig) const {
-    assert(is(Seq));
-    this_type f = *this;
-    f.sig() = sig;
-    return std::move(f);
-  }
-
-  CUDA NI this_type map_atype(AType aty) const {
-    this_type f = *this;
-    f.type_as(aty);
-    return std::move(f);
   }
 
 private:
-  template <class Fun>
-  CUDA NI void inplace_map_(Fun fun, const this_type& parent) {
-    switch(formula.index()) {
-      case Seq: {
-        for(int i = 0; i < seq().size(); ++i) {
-          seq(i).inplace_map_(fun, *this);
-        }
-        break;
-      }
-      case ESeq: {
-        for(int i = 0; i < eseq().size(); ++i) {
-          eseq(i).inplace_map_(fun, *this);
-        }
-        break;
-      }
-      default: {
-        fun(*this, parent);
-        break;
-      }
+  void print_op(SymID op) const {
+    if(::lala::is_builtin(op)) {
+      printf("%s", string_of_sig(op));
+    }
+    else {
+      printf("%s", op.to_string().c_str());
     }
   }
 
-  template <class Fun, class Predicate>
-  CUDA NI void inplace_map_if_(Fun fun, Predicate p) {
-    switch(formula.index()) {
-      case Seq: {
-        for(int i = 0; i < seq().size(); ++i) {
-          seq(i).inplace_map_if_(fun, p);
-        }
-        break;
-      }
-      case ESeq: {
-        for(int i = 0; i < eseq().size(); ++i) {
-          eseq(i).inplace_map_if_(fun, p);
-        }
-        break;
-      }
-    }
-    if(p(*this)) {
-      fun(*this);
-    }
-  }
-
-public:
-
-  /** In-place map of each leaf of the formula to a new leaf according to `fun`. */
-  template <class Fun>
-  CUDA NI void inplace_map(Fun fun) {
-    return inplace_map_(fun, *this);
-  }
-
-  /** In-place map for the AST nodes matching predicate `p`. */
-  template <class Fun, class Predicate>
-  CUDA NI void inplace_map_if(Fun fun, Predicate p) {
-    return inplace_map_if_(fun, p);
-  }
-
-  /** Map of each leaf of the formula to a new leaf according to `fun`. */
-  template <class Fun>
-  CUDA NI this_type map(Fun fun) {
-    this_type copy(*this);
-    copy.inplace_map([&](this_type& f, const this_type& parent){ f = fun(f, parent); });
-    return std::move(copy);
-  }
-
-private:
-  template<size_t n>
-  CUDA NI void print_sequence(bool print_atype, bool top_level = false) const {
-    const auto& op = battery::get<0>(battery::get<n>(formula));
-    const auto& children = battery::get<1>(battery::get<n>(formula));
-    if(children.size() == 0) {
-      ::battery::print(op);
+  void print_app(Term term, bool top_level) const {
+    SymID op = this->op(term);
+    auto cs = children(term);
+    if(cs.size() == 0) {
+      print_op(op);
       return;
     }
-    if constexpr(n == Seq) {
-      if(children.size() == 1) {
-        printf("%s(", string_of_sig(op));
-        children[0].print_impl(print_atype);
-        printf(")");
-        return;
-      }
+    bool builtin = ::lala::is_builtin(op);
+    if(builtin && cs.size() == 1) {
+      printf("%s(", string_of_sig(op));
+      print(cs[0]);
+      printf(")");
+      return;
     }
-    bool isprefix = true;
-    if constexpr(n == Seq) {
-      isprefix = is_prefix(op);
-    }
+    bool isprefix = !builtin || is_prefix(op);
     if(isprefix) {
-      ::battery::print(op);
+      print_op(op);
     }
     printf("(");
-    for(int i = 0; i < children.size(); ++i) {
-      children[i].print_impl(print_atype);
-      if(i < children.size() - 1) {
+    for(size_t i = 0; i < cs.size(); ++i) {
+      print(cs[i]);
+      if(i + 1 < cs.size()) {
         if(!isprefix) {
           printf(" ");
-          ::battery::print(op);
+          print_op(op);
           printf(" ");
         }
         else {
           printf(", ");
         }
       }
-      if constexpr(n == Seq) {
-        if(op == AND && top_level && i != children.size() - 1) {
-          printf("\n");
-          printf("%% ");
-        }
+      if(builtin && op == sig::AND && top_level && i + 1 != cs.size()) {
+        printf("\n%% ");
       }
     }
     printf(")");
   }
-
-  CUDA NI void print_impl(bool print_atype = true, bool top_level = false) const {
-    if(top_level) {
-      printf("%% ");
-    }
-    switch(formula.index()) {
-      case B:
-        printf("%s", b() ? "true" : "false");
-        break;
-      case Z:
-        printf("%lld", z());
-        break;
-      case R: {
-        const auto& r_lb = battery::get<0>(r());
-        const auto& r_ub = battery::get<1>(r());
-        if(r_lb == r_ub) {
-          printf("%.50lf", r_lb);
-        }
-        else {
-          printf("[%.50lf..%.50lf]", r_lb, r_ub);
-        }
-        break;
-      }
-      case S:
-        printf("{");
-        for(int i = 0; i < s().size(); ++i) {
-          const auto& lb = battery::get<0>(s()[i]);
-          const auto& ub = battery::get<1>(s()[i]);
-          if(lb == ub) {
-            lb.print_impl(print_atype);
-          }
-          else {
-            printf("[");
-            lb.print_impl(print_atype);
-            printf("..");
-            ub.print_impl(print_atype);
-            printf("]");
-          }
-          if(i < s().size() - 1) {
-            printf(", ");
-          }
-        }
-        printf("}");
-        break;
-      case LV:
-        lv().print();
-        break;
-      case E: {
-        if(print_atype) { printf("("); }
-        const auto& e = exists();
-        printf("var ");
-        battery::get<0>(e).print();
-        printf(":");
-        battery::get<1>(e).print();
-        if(print_atype) { printf(")"); }
-        break;
-      }
-      case Seq: print_sequence<Seq>(print_atype, top_level); break;
-      case ESeq: print_sequence<ESeq>(print_atype, top_level); break;
-      default: printf("%% print: formula not handled.\n"); assert(false); break;
-    }
-    if(print_atype) {
-      printf(":%d", type_);
-    }
-  }
-
-public:
-  CUDA void print(bool print_atype = false) const {
-    print_impl(print_atype, true);
-  }
 };
 
-template<typename Allocator, typename ExtendedSig>
-CUDA bool operator==(const TFormula<Allocator, ExtendedSig>& lhs, const TFormula<Allocator, ExtendedSig>& rhs) {
-  return lhs.type() == rhs.type() && lhs.data() == rhs.data();
-}
-
-template<typename Allocator, typename ExtendedSig>
-CUDA bool operator!=(const TFormula<Allocator, ExtendedSig>& lhs, const TFormula<Allocator, ExtendedSig>& rhs) {
-  return !(lhs == rhs);
-}
-
 } // namespace lala
-#endif
+
+#endif // LALA_CORE_AST_HPP

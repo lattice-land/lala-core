@@ -3,10 +3,12 @@
 #include <gtest/gtest.h>
 #include "battery/allocator.hpp"
 #include "lala/logic/logic.hpp"
+#include "builders.hpp"
 
 #include <optional>
 
 using namespace lala;
+using namespace lala::testing;
 using namespace battery;
 
 TEST(VarTest, MakeVar) {
@@ -25,34 +27,51 @@ TEST(VarTest, MakeVar) {
 }
 
 TEST(AST, NumVars) {
-  using F = TFormula<standard_allocator>;
   auto var_x = SymID("x");
-  auto f1 = make_v_op_z(var_x, ZLEQ, 1);
-  auto f2 = make_v_op_z(var_x, ZLEQ, 0);
-  auto f3 = F::make_binary(f1, AND, f2);
-  EXPECT_EQ(num_vars(f1), 1);
-  EXPECT_EQ(num_vars(f2), 1);
-  EXPECT_EQ(num_vars(f3), 2);
+  T f1 = make_v_op_z(ta, var_x, sig::ZLEQ, 1);
+  T f2 = make_v_op_z(ta, var_x, sig::ZLEQ, 0);
+  T f3 = binary(f1, sig::AND, f2);
+  EXPECT_EQ(num_vars(ta, f1), 1);
+  EXPECT_EQ(num_vars(ta, f2), 1);
+  EXPECT_EQ(num_vars(ta, f3), 2);
 }
 
-TEST(AST, ExtractTy) {
-  using F = TFormula<standard_allocator>;
-  auto var_x = SymID("x");
-  auto var_y = SymID("y");
-  auto f1 = F::make_binary(F::make_lvar(0, var_x), ZLEQ, F::make_z(10), 0);
-  auto f2 = F::make_binary(F::make_lvar(0, var_x), ZLEQ, F::make_lvar(0, var_y), 1);
-  auto f3 = F::make_binary(F::make_lvar(0, var_x), ZGEQ, F::make_z(0), 0);
-  auto f4 = F::make_binary(F::make_lvar(0, var_x), ZGEQ, F::make_lvar(0, var_y), 1);
-  auto f = F::make_binary(f1, AND,
-    F::make_binary(f2, AND,
-      F::make_binary(f3, AND, f4, 1), 1), 1);
-  auto fg = extract_ty(f, 1);
-  auto fty1 = battery::get<0>(fg);
-  auto fty0 = battery::get<1>(fg);
-  EXPECT_EQ(fty1.seq().size(), 2);
-  EXPECT_EQ(fty0.seq().size(), 2);
-  EXPECT_EQ(fty0.seq(0), f1);
-  EXPECT_EQ(fty0.seq(1), f3);
-  EXPECT_EQ(fty1.seq(0), f2);
-  EXPECT_EQ(fty1.seq(1), f4);
+TEST(AST, MakeFlattensNestedSameSig) {
+  T x = var("x");
+  T y = var("y");
+  T f1 = binary(x, sig::ZLEQ, z(10));
+  T f2 = binary(x, sig::ZLEQ, y);
+  T f3 = binary(x, sig::ZGEQ, z(0));
+  // Nested conjunctions of an associative symbol are merged.
+  T term = binary(f1, sig::AND, binary(f2, sig::AND, f3));
+  ASSERT_TRUE(ta.is_app(term));
+  EXPECT_EQ(ta.op(term), sig::AND);
+  ASSERT_EQ(ta.arity(term), 3);
+  EXPECT_TRUE(same_term(ta.child(term, 0), f1));
+  EXPECT_TRUE(same_term(ta.child(term, 1), f2));
+  EXPECT_TRUE(same_term(ta.child(term, 2), f3));
+  // Unless flattening is disabled.
+  T g = binary(f1, sig::AND, binary(f2, sig::AND, f3), false);
+  ASSERT_EQ(ta.arity(g), 2);
+  EXPECT_EQ(ta.op(ta.child(g, 1)), sig::AND);
+  // A different symbol is not merged.
+  T h = binary(f1, sig::AND, binary(f2, sig::OR, f3));
+  ASSERT_EQ(ta.arity(h), 2);
+  EXPECT_EQ(ta.op(ta.child(h, 1)), sig::OR);
+  // A non-associative symbol is never merged.
+  T k = binary(binary(x, sig::ZSUB, y), sig::ZSUB, y);
+  ASSERT_EQ(ta.arity(k), 2);
+  EXPECT_TRUE(ta.is_app(ta.child(k, 0)));
+}
+
+TEST(AST, EqualityIsStructural) {
+  T x = var("x");
+  T y = var("y");
+  T term = binary(x, sig::ZLEQ, z(10));
+  EXPECT_TRUE(same_term(term, binary(var("x"), sig::ZLEQ, z(10))));
+  EXPECT_TRUE(!same_term(term, binary(y, sig::ZLEQ, z(10))));
+  EXPECT_TRUE(!same_term(term, binary(x, sig::ZLT, z(10))));
+  EXPECT_TRUE(!same_term(term, binary(x, sig::ZLEQ, z(11))));
+  EXPECT_TRUE(same_term(exists("x", S::Int), exists("x", S::Int)));
+  EXPECT_TRUE(!same_term(exists("x", S::Int), exists("x", S::Bool)));
 }
