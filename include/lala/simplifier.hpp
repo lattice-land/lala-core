@@ -222,25 +222,24 @@ public:
    * For each pair of TNF constraints `x = y op z` and `x' = y' op' z'`, whenever `[y'] = [y]`, `op = op'` and `[z] = [z']`, we add the equivalence `x = x'` and eliminate the second constraint.
    * Note that [x] represents the equivalence class of `x`.
    * To avoid an algorithm running in O(n^2), we use a hash map to detect syntactical equivalence between `y op z` and `y' op z'`.
-   * Further, for commutative operators, we redefine the equality function.
+   * The operands of a commutative operator are ordered, so `y op z` and `z op y` have the same key.
    *
    * This algorithm is applied until a fixpoint is reached.
    * \return If any change has been made.
    */
   template <class Alloc2>
   CUDA bool i_cse(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats) {
-    auto hash = [](const std::tuple<int,SymID,int> &right_tnf) {
-      return static_cast<size_t>(std::get<0>(right_tnf))
-           * static_cast<size_t>(std::get<1>(right_tnf).id())
-           * static_cast<size_t>(std::get<2>(right_tnf));
+    // The key `(y, op, z)` of `y op z`, where `y` and `z` are representatives of their equivalence class.
+    using key_type = std::tuple<int, SymID, int>;
+    // The two variables are packed in 64 bits with the operator, and all the bits are mixed (finalizer of SplitMix64), so the bucket depends on every component.
+    auto hash = [](const key_type& key) {
+      uint64_t h = (static_cast<uint64_t>(static_cast<uint32_t>(std::get<0>(key))) << 32) | static_cast<uint32_t>(std::get<2>(key));
+      h ^= static_cast<uint64_t>(std::get<1>(key).id()) * 0x9e3779b97f4a7c15ull;
+      h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+      h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+      return static_cast<size_t>(h ^ (h >> 31));
     };
-    // This equality function also checks for commutative operators (in which case the hash will also be the same).
-    auto equal = [](const std::tuple<int,SymID,int> &l, const std::tuple<int,SymID,int> &r){
-      return std::get<1>(l) == std::get<1>(r)
-        && ((std::get<0>(l) == std::get<0>(r) && std::get<2>(l) == std::get<2>(r))
-         || (is_commutative(std::get<1>(l)) && std::get<0>(l) == std::get<2>(r) && std::get<2>(l) == std::get<0>(r)));
-    };
-    std::unordered_map<std::tuple<int,SymID,int>, int, decltype(hash), decltype(equal)> cs(tnf.size(), hash, equal);
+    std::unordered_map<key_type, int, decltype(hash)> cs(tnf.size(), hash);
     bool has_changed = false;
     bool local_has_changed = true;
     while(local_has_changed) {
@@ -253,6 +252,9 @@ public:
           int y = find(var_of(arena.child(tnf[i], 1, 0)).vid());
           int z = find(var_of(arena.child(tnf[i], 1, 1)).vid());
           SymID op = arena.op(arena.child(tnf[i], 1));
+          if(is_commutative(op) && z < y) {
+            std::swap(y, z);
+          }
           auto p = cs.insert(std::make_pair(std::make_tuple(y, op, z), x));
           if(!p.second) { // `p.second` is false if we detect a collision.
             local_has_changed |= replace_by_equivalence(x, p.first->second, i, eliminated_constraints_by_icse);
