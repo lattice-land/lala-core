@@ -84,8 +84,7 @@ private:
   const Env& env;
   battery::vector<Term, Alloc> conjunction;
   battery::vector<Term, Alloc> existentials;
-  /** `exists_pos[s]` is the position in `existentials` of the variable whose symbol has the identifier `s`, or -1.
-   * Symbols are dense (see `SymbolTable`), so this costs 4 bytes per symbol instead of a hash map entry. */
+  /** `exists_pos[s]` is the position in `existentials` of the variable whose symbol has the identifier `s`, or -1. */
   std::vector<int> exists_pos;
 
   void set_exists_pos(SymID x, int pos) {

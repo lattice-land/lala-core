@@ -469,7 +469,6 @@ bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env, WFDiagnosti
 
 /** Same as above, when the explanation of the error is not needed. */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
-  requires (!std::is_same_v<Env, Term>)
 bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env = Env()) {
   WFDiagnostic<Alloc> diag;
   return is_wellformed(arena, env, diag);

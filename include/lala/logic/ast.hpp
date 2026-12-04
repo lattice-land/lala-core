@@ -142,8 +142,8 @@ public:
   template <class Alloc>
   SymID(const battery::string<Alloc>& name): SymID(name.data()) {}
 
-  CUDA constexpr SymID(const SymID&) = default;
-  CUDA constexpr SymID& operator=(const SymID&) = default;
+  constexpr SymID(const SymID&) = default;
+  constexpr SymID& operator=(const SymID&) = default;
 
   /** \return A new anonymous symbol. */
   static SymID fresh() {
