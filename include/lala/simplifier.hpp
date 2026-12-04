@@ -270,28 +270,10 @@ public:
   }
 
   /** Perform algebraic simplification on the TNF of `arena`: its roots, at the positions given to `initialize_tnf`.
-   * The rewritten constraints are edited in place (their blocks are not shared). */
+   * Two rewritings edit a constraint in place (its blocks are not shared): `x = y + y` into `x = y * 2`, and `x = min(x, y)` (resp. `max`) into `1 = (x <= y)` (resp. `1 = (y <= x)`). */
   template <class Alloc2>
   bool algebraic_simplify(FormulaArena<Alloc2>& arena, SimplifierStats& stats) {
     battery::span<const Term> tnf = arena.roots();
-    return algebraic_simplify_impl(arena, tnf, stats,
-      [&](int i, int y) {
-        Term mul = arena.make(sig::ZMUL, {Term::var(env.name_of(AVar{store_aty, y})), Term::var(SymID("__CONSTANT_2"))});
-        arena.children_mut(arena.roots()[i])[1] = mul;
-      },
-      [&](int i, int x2, int y2) {
-        Term leq = arena.make(sig::ZLEQ, {Term::var(env.name_of(AVar{store_aty, x2})), Term::var(env.name_of(AVar{store_aty, y2}))});
-        auto cs = arena.children_mut(arena.roots()[i]);
-        cs[0] = Term::var(SymID("__CONSTANT_1"));
-        cs[1] = leq;
-      });
-  }
-
-private:
-  /** The algebraic simplifications, independent of the representation of the formulas.
-   * `replace_by_mul2(i, y)` rewrites the constraint `i` into `x = y * 2`, and `replace_by_leq(i, x2, y2)` into `1 = (x2 <= y2)`. */
-  template <class Alloc2, class ReplaceByMul2, class ReplaceByLeq>
-  CUDA bool algebraic_simplify_impl(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats, ReplaceByMul2&& replace_by_mul2, ReplaceByLeq&& replace_by_leq) {
     constexpr universe_type ZERO(0,0);
     constexpr universe_type ONE(1,1);
     auto& vstore = *sub;
@@ -325,7 +307,8 @@ private:
             }
             /** x = y + y -> x = y * 2 */
             else if(y == z) {
-              replace_by_mul2(i, y);
+              Term mul = arena.make(sig::ZMUL, {Term::var(env.name_of(AVar{store_aty, y})), Term::var(SymID("__CONSTANT_2"))});
+              arena.children_mut(tnf[i])[1] = mul;
             }
             break;
           }
@@ -418,7 +401,10 @@ private:
               if(sig == sig::ZMAX) {
                 std::swap(x2, y2);
               }
-              replace_by_leq(i, x2, y2);
+              Term leq = arena.make(sig::ZLEQ, {Term::var(env.name_of(AVar{store_aty, x2})), Term::var(env.name_of(AVar{store_aty, y2}))});
+              auto cs = arena.children_mut(tnf[i]);
+              cs[0] = Term::var(SymID("__CONSTANT_1"));
+              cs[1] = leq;
             }
             break;
           }
