@@ -10,8 +10,6 @@
 using namespace lala;
 using namespace battery;
 
-using F = TFormula<standard_allocator>;
-
 static SymID var_x = "x";
 static SymID var_y = "y";
 

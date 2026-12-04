@@ -10,19 +10,19 @@
 #include "ast.hpp"
 #include "env.hpp"
 
-/** This file checks that a formula is well-formed with respect to the sorted signature `Sig`.
+/** This file checks that a formula is well-formed with respect to the sorted signature (the built-in symbols of `sig`).
  * The sort of each variable is given by an existential quantifier occurring in the formula, or by the environment.
- * There is no implicit coercion between sorts: Booleans, integers and real numbers must be converted explicitly (`BOOL2INT`, `INT2BOOL`, `INT2REAL`, `FLOOR`, `CEIL`, `TRUNC`).
- * Polymorphic symbols (`EQ`, `LEQ`, ..., set symbols and `ITE`) only require their arguments to have the same sort; they are not resolved to monomorphic symbols.
+ * There is no implicit coercion between sorts: Booleans, integers and real numbers must be converted explicitly (`sig::BOOL2INT`, `sig::INT2BOOL`, `sig::INT2REAL`, `sig::FLOOR`, `sig::CEIL`, `sig::TRUNC`).
+ * Polymorphic symbols (`sig::EQ`, `sig::LEQ`, ..., set symbols and `sig::ITE`) only require their arguments to have the same sort; they are not resolved to monomorphic symbols.
  * Note that the ternary form produced by `ternarize` is not well-formed in general (Booleans are integers in {0,1} there).
  */
 
 namespace lala {
 
-/** Explain why a formula is not well-formed: `subformula` is the smallest subformula exhibiting the problem. */
+/** Explain why a formula is not well-formed: `subformula` is the smallest subformula exhibiting the problem (a copy, stored as the only root of its arena). */
 template <class Allocator>
 struct WFDiagnostic {
-  TFormula<Allocator> subformula;
+  FormulaArena<Allocator> subformula;
   std::string message;
 
   void print() const {
@@ -46,10 +46,11 @@ std::string string_of_sort(const Sort<Allocator>& sort) {
 
 namespace impl {
 
-template <class F, class Env>
+template <class Alloc, class Env>
 class WellformedChecker {
 public:
-  using allocator_type = typename F::allocator_type;
+  using allocator_type = Alloc;
+  using arena_type = FormulaArena<Alloc>;
   using sort_type = Sort<allocator_type>;
   using diagnostic_type = WFDiagnostic<allocator_type>;
 
@@ -67,19 +68,21 @@ private:
     std::string to_string() const { return sort.has_value() ? string_of_sort(*sort) : "Set(?)"; }
   };
 
+  const arena_type& arena;
   const Env& env;
   /** The sorts of the variables declared in the formula. */
   std::unordered_map<SymID, sort_type> scope;
   diagnostic_type& diag;
 
-  bool error(const F& f, const std::string& msg) {
-    diag.subformula = f;
+  bool error(Term term, const std::string& msg) {
+    diag.subformula = FormulaArena<allocator_type>();
+    diag.subformula.push_root(diag.subformula.copy_from(arena, term), false);
     diag.message = msg;
     return false;
   }
 
-  static std::string name_of(const F& f) {
-    return f.is(F::Seq) ? std::string(string_of_sig_txt(f.sig())) : std::string("<extended symbol>");
+  std::string name_of(Term term) const {
+    return arena.is_builtin(term) ? std::string(string_of_sig_txt(arena.op(term))) : std::string("<extended symbol>");
   }
 
   static sort_type make_sort(typename sort_type::Tag tag) { return sort_type(tag); }
@@ -116,52 +119,84 @@ private:
     return a.sort.has_value() ? a : b;
   }
 
-  bool check_arity(const F& f, int expected) {
-    int n = static_cast<int>(f.seq().size());
+  bool check_arity(Term term, int expected) {
+    int n = static_cast<int>(arena.children(term).size());
     if(n != expected) {
-      return error(f, "`" + name_of(f) + "` expects " + std::to_string(expected) + " argument(s), but got " + std::to_string(n) + ".");
+      return error(term, "`" + name_of(term) + "` expects " + std::to_string(expected) + " argument(s), but got " + std::to_string(n) + ".");
     }
     return true;
   }
 
-  bool check_min_arity(const F& f, int expected) {
-    int n = static_cast<int>(f.seq().size());
+  bool check_min_arity(Term term, int expected) {
+    int n = static_cast<int>(arena.children(term).size());
     if(n < expected) {
-      return error(f, "`" + name_of(f) + "` expects at least " + std::to_string(expected) + " argument(s), but got " + std::to_string(n) + ".");
+      return error(term, "`" + name_of(term) + "` expects at least " + std::to_string(expected) + " argument(s), but got " + std::to_string(n) + ".");
     }
     return true;
   }
 
-  bool check_arg(const F& f, int i, const SortInfo& actual, typename sort_type::Tag expected) {
+  bool check_arg(Term term, int i, const SortInfo& actual, typename sort_type::Tag expected) {
     if(actual.is(expected)) {
       return true;
     }
-    return error(f, "`" + name_of(f) + "` expects an argument of sort " + tag_name(expected) + ", but argument "
+    return error(term, "`" + name_of(term) + "` expects an argument of sort " + tag_name(expected) + ", but argument "
       + std::to_string(i+1) + " has sort " + actual.to_string() + conversion_hint(actual, expected) + ".");
   }
 
-  bool check_all_args(const F& f, const std::vector<SortInfo>& args, typename sort_type::Tag expected) {
-    for(int i = 0; i < args.size(); ++i) {
-      if(!check_arg(f, i, args[i], expected)) {
+public:
+  /** The formula held by the arena (the conjunction of its roots) is a formula.
+   * The diagnostics are those of the conjunction `and(roots...)`, although the arena has no such term. */
+  bool check_roots() {
+    auto roots = arena.roots();
+    if(roots.size() == 1) {
+      return check_formula(roots[0]);
+    }
+    std::vector<SortInfo> args;
+    args.reserve(roots.size());
+    for(size_t i = 0; i < roots.size(); ++i) {
+      auto s = infer(roots[i]);
+      if(!s.has_value()) {
+        return false;
+      }
+      args.push_back(std::move(*s));
+    }
+    for(size_t i = 0; i < args.size(); ++i) {
+      if(!args[i].is(sort_type::Bool)) {
+        diag.subformula = FormulaArena<allocator_type>();
+        for(size_t j = 0; j < roots.size(); ++j) {
+          diag.subformula.push_root(diag.subformula.copy_from(arena, roots[j]), false);
+        }
+        diag.message = "`and` expects an argument of sort Bool, but argument " + std::to_string(i + 1) + " has sort "
+          + args[i].to_string() + conversion_hint(args[i], sort_type::Bool) + ".";
         return false;
       }
     }
     return true;
   }
 
-  bool check_set_arg(const F& f, int i, const SortInfo& actual) {
+private:
+  bool check_all_args(Term term, const std::vector<SortInfo>& args, typename sort_type::Tag expected) {
+    for(int i = 0; i < args.size(); ++i) {
+      if(!check_arg(term, i, args[i], expected)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool check_set_arg(Term term, int i, const SortInfo& actual) {
     if(actual.is_set()) {
       return true;
     }
-    return error(f, "`" + name_of(f) + "` expects an argument of sort Set, but argument " + std::to_string(i+1) + " has sort " + actual.to_string() + ".");
+    return error(term, "`" + name_of(term) + "` expects an argument of sort Set, but argument " + std::to_string(i+1) + " has sort " + actual.to_string() + ".");
   }
 
   /** All the arguments in `[from, args.size())` must have the same sort. */
-  std::optional<SortInfo> check_same_sort(const F& f, const std::vector<SortInfo>& args, int from = 0) {
+  std::optional<SortInfo> check_same_sort(Term term, const std::vector<SortInfo>& args, int from = 0) {
     SortInfo res = args[from];
     for(int i = from + 1; i < args.size(); ++i) {
       if(!compatible(res, args[i])) {
-        error(f, "`" + name_of(f) + "` expects arguments of the same sort, but argument " + std::to_string(from+1) + " has sort "
+        error(term, "`" + name_of(term) + "` expects arguments of the same sort, but argument " + std::to_string(from+1) + " has sort "
           + res.to_string() + " and argument " + std::to_string(i+1) + " has sort " + args[i].to_string() + ".");
         return {};
       }
@@ -170,35 +205,35 @@ private:
     return res;
   }
 
-  bool declare(const F& f) {
-    const auto& [lvar, sort] = f.exists();
-    const std::string& name = lvar.str();
+  bool declare(Term term) {
+    const auto& [lvar, sort] = arena.exists(term);
+    std::string name = lvar.to_string();
     sort_type s(sort);
     auto it = scope.find(lvar);
     if(it != scope.end()) {
       if(!(it->second == s)) {
-        return error(f, "The variable `" + name + "` is declared with the sorts " + string_of_sort(it->second) + " and " + string_of_sort(s) + ".");
+        return error(term, "The variable `" + name + "` is declared with the sorts " + string_of_sort(it->second) + " and " + string_of_sort(s) + ".");
       }
       return true;
     }
     auto var = env.variable_of(lvar);
     if(var.has_value() && !(sort_type(var->get().sort) == s)) {
-      return error(f, "The variable `" + name + "` is declared with the sort " + string_of_sort(s) + " but has the sort " + string_of_sort(sort_type(var->get().sort)) + " in the environment.");
+      return error(term, "The variable `" + name + "` is declared with the sort " + string_of_sort(s) + " but has the sort " + string_of_sort(sort_type(var->get().sort)) + " in the environment.");
     }
     scope.emplace(lvar, s);
     return true;
   }
 
 public:
-  WellformedChecker(const Env& env, diagnostic_type& diag): env(env), diag(diag) {}
+  WellformedChecker(const arena_type& arena, const Env& env, diagnostic_type& diag): arena(arena), env(env), diag(diag) {}
 
-  /** First pass: collect the existentially quantified variables of `f`. */
-  bool collect_existentials(const F& f) {
-    switch(f.index()) {
-      case F::E: return declare(f);
-      case F::Seq: {
-        for(int i = 0; i < f.seq().size(); ++i) {
-          if(!collect_existentials(f.seq(i))) {
+  /** First pass: collect the existentially quantified variables of `term`. */
+  bool collect_existentials(Term term) {
+    switch(term.kind()) {
+      case TermKind::EXISTS: return declare(term);
+      case TermKind::APP: {
+        for(int i = 0; i < arena.children(term).size(); ++i) {
+          if(!collect_existentials(arena.child(term, i))) {
             return false;
           }
         }
@@ -208,64 +243,69 @@ public:
     }
   }
 
-  /** Second pass: infer the sort of `f` and check the sorts of all its subformulas.
-   * \return The sort of `f` or `{}` if `f` is not well-formed. */
-  std::optional<SortInfo> infer(const F& f) {
-    switch(f.index()) {
-      case F::B: return SortInfo(make_sort(sort_type::Bool));
-      case F::Z: return SortInfo(make_sort(sort_type::Int));
-      case F::R: return SortInfo(make_sort(sort_type::Real));
-      case F::S: return infer_set(f);
-      case F::LV: {
-        auto it = scope.find(f.lv());
+  /** Second pass: infer the sort of `term` and check the sorts of all its subformulas.
+   * \return The sort of `term` or `{}` if `term` is not well-formed. */
+  std::optional<SortInfo> infer(Term term) {
+    switch(term.kind()) {
+      case TermKind::BOOL: return SortInfo(make_sort(sort_type::Bool));
+      case TermKind::INT: case TermKind::BIG_INT: return SortInfo(make_sort(sort_type::Int));
+      case TermKind::REAL: return SortInfo(make_sort(sort_type::Real));
+      case TermKind::SET: return infer_set(term);
+      case TermKind::VAR: {
+        auto it = scope.find(term.var());
         if(it != scope.end()) {
           return SortInfo(it->second);
         }
-        auto var = env.variable_of(f.lv());
+        auto var = env.variable_of(term.var());
         if(var.has_value()) {
           return SortInfo(sort_type(var->get().sort));
         }
-        error(f, "Undeclared variable `" + f.lv().str() + "`.");
+        error(term, "Undeclared variable `" + term.var().to_string() + "`.");
         return {};
       }
-      case F::E: return SortInfo(make_sort(sort_type::Bool));
-      case F::ESeq: return SortInfo(make_sort(sort_type::Bool)); // Extended symbols (e.g., search annotations) are opaque.
-      case F::Seq: return infer_seq(f);
+      case TermKind::EXISTS: return SortInfo(make_sort(sort_type::Bool));
+      case TermKind::APP: {
+        // Extended symbols (e.g., search annotations) are opaque.
+        if(!arena.is_builtin(term)) {
+          return SortInfo(make_sort(sort_type::Bool));
+        }
+        return infer_app(term);
+      }
       default:
-        error(f, "Unknown kind of formula.");
+        error(term, "Unknown kind of formula.");
         return {};
     }
   }
 
-  /** Check that `f` is a formula, i.e., a well-formed term of sort `Bool`.
+  /** Check that `term` is a formula, i.e., a well-formed term of sort `Bool`.
    * For instance, the integer term `bool2int(b)` is not a formula, hence it cannot occur at toplevel. */
-  bool check_formula(const F& f) {
-    auto s = infer(f);
+  bool check_formula(Term term) {
+    auto s = infer(term);
     if(!s.has_value()) {
       return false;
     }
     if(!s->is(sort_type::Bool)) {
-      return error(f, "A formula must have the sort Bool, but this term has sort " + s->to_string() + conversion_hint(*s, sort_type::Bool) + ".");
+      return error(term, "A formula must have the sort Bool, but this term has sort " + s->to_string() + conversion_hint(*s, sort_type::Bool) + ".");
     }
     return true;
   }
 
 private:
-  std::optional<SortInfo> infer_set(const F& f) {
-    const auto& set = f.s();
+  std::optional<SortInfo> infer_set(Term term) {
+    const auto& set = arena.set_intervals(term);
     if(set.size() == 0) {
       return SortInfo::make_any_set();
     }
     std::optional<SortInfo> elem;
     for(int i = 0; i < set.size(); ++i) {
-      for(const F* bound : {&battery::get<0>(set[i]), &battery::get<1>(set[i])}) {
-        auto s = infer(*bound);
+      for(int b = 0; b < 2; ++b) {
+        auto s = infer(b == 0 ? battery::get<0>(set[i]) : battery::get<1>(set[i]));
         if(!s.has_value()) { return {}; }
         if(!elem.has_value()) {
           elem = std::move(s);
         }
         else if(!compatible(*elem, *s)) {
-          error(f, "The elements of a set must have the same sort, but we found the sorts " + elem->to_string() + " and " + s->to_string() + ".");
+          error(term, "The elements of a set must have the same sort, but we found the sorts " + elem->to_string() + " and " + s->to_string() + ".");
           return {};
         }
         else {
@@ -276,122 +316,122 @@ private:
     if(!elem->sort.has_value()) {
       return SortInfo::make_any_set(); // Set of empty sets: we do not track nested unknown sorts.
     }
-    return SortInfo(sort_type(sort_type::Set, sort_type(*elem->sort), f.s().get_allocator()));
+    return SortInfo(sort_type(sort_type::Set, sort_type(*elem->sort), allocator_type()));
   }
 
-  std::optional<SortInfo> infer_seq(const F& f) {
+  std::optional<SortInfo> infer_app(Term term) {
     std::vector<SortInfo> args;
-    args.reserve(f.seq().size());
-    for(int i = 0; i < f.seq().size(); ++i) {
-      auto s = infer(f.seq(i));
+    args.reserve(arena.children(term).size());
+    for(int i = 0; i < arena.children(term).size(); ++i) {
+      auto s = infer(arena.child(term, i));
       if(!s.has_value()) { return {}; }
       args.push_back(std::move(*s));
     }
     const auto Bool = sort_type::Bool;
     const auto Int = sort_type::Int;
     const auto Real = sort_type::Real;
-    Sig sig = f.sig();
+    SymID sig = arena.op(term);
     auto result = [&](typename sort_type::Tag tag) { return std::optional<SortInfo>(SortInfo(make_sort(tag))); };
     switch(sig) {
-      case ZNEG: case ZABS:
-        if(!check_arity(f, 1) || !check_all_args(f, args, Int)) { return {}; }
+      case sig::ZNEG: case sig::ZABS:
+        if(!check_arity(term, 1) || !check_all_args(term, args, Int)) { return {}; }
         return result(Int);
-      case ZSUB: case ZPOW:
-      case ZTDIV: case ZTMOD: case ZFDIV: case ZFMOD: case ZCDIV: case ZCMOD: case ZEDIV: case ZEMOD:
-        if(!check_arity(f, 2) || !check_all_args(f, args, Int)) { return {}; }
+      case sig::ZSUB: case sig::ZPOW:
+      case sig::ZTDIV: case sig::ZTMOD: case sig::ZFDIV: case sig::ZFMOD: case sig::ZCDIV: case sig::ZCMOD: case sig::ZEDIV: case sig::ZEMOD:
+        if(!check_arity(term, 2) || !check_all_args(term, args, Int)) { return {}; }
         return result(Int);
-      case ZADD: case ZMUL: case ZMIN: case ZMAX:
-        if(!check_min_arity(f, 1) || !check_all_args(f, args, Int)) { return {}; }
+      case sig::ZADD: case sig::ZMUL: case sig::ZMIN: case sig::ZMAX:
+        if(!check_min_arity(term, 1) || !check_all_args(term, args, Int)) { return {}; }
         return result(Int);
-      case RNEG: case RABS: case RSQRT: case REXP: case RLN:
-      case RSIN: case RCOS: case RTAN: case RASIN: case RACOS: case RATAN:
-      case RSINH: case RCOSH: case RTANH: case RASINH: case RACOSH: case RATANH:
-        if(!check_arity(f, 1) || !check_all_args(f, args, Real)) { return {}; }
+      case sig::RNEG: case sig::RABS: case sig::RSQRT: case sig::REXP: case sig::RLN:
+      case sig::RSIN: case sig::RCOS: case sig::RTAN: case sig::RASIN: case sig::RACOS: case sig::RATAN:
+      case sig::RSINH: case sig::RCOSH: case sig::RTANH: case sig::RASINH: case sig::RACOSH: case sig::RATANH:
+        if(!check_arity(term, 1) || !check_all_args(term, args, Real)) { return {}; }
         return result(Real);
-      case RSUB: case RDIV: case RPOW: case RLOG:
-        if(!check_arity(f, 2) || !check_all_args(f, args, Real)) { return {}; }
+      case sig::RSUB: case sig::RDIV: case sig::RPOW: case sig::RLOG:
+        if(!check_arity(term, 2) || !check_all_args(term, args, Real)) { return {}; }
         return result(Real);
-      case RNROOT:
-        if(!check_arity(f, 2) || !check_arg(f, 0, args[0], Real) || !check_arg(f, 1, args[1], Int)) { return {}; }
+      case sig::RNROOT:
+        if(!check_arity(term, 2) || !check_arg(term, 0, args[0], Real) || !check_arg(term, 1, args[1], Int)) { return {}; }
         return result(Real);
-      case RADD: case RMUL: case RMIN: case RMAX:
-        if(!check_min_arity(f, 1) || !check_all_args(f, args, Real)) { return {}; }
+      case sig::RADD: case sig::RMUL: case sig::RMIN: case sig::RMAX:
+        if(!check_min_arity(term, 1) || !check_all_args(term, args, Real)) { return {}; }
         return result(Real);
-      case FLOOR: case CEIL: case TRUNC:
-        if(!check_arity(f, 1) || !check_all_args(f, args, Real)) { return {}; }
+      case sig::FLOOR: case sig::CEIL: case sig::TRUNC:
+        if(!check_arity(term, 1) || !check_all_args(term, args, Real)) { return {}; }
         return result(Int);
-      case INT2REAL:
-        if(!check_arity(f, 1) || !check_all_args(f, args, Int)) { return {}; }
+      case sig::INT2REAL:
+        if(!check_arity(term, 1) || !check_all_args(term, args, Int)) { return {}; }
         return result(Real);
-      case BOOL2INT:
-        if(!check_arity(f, 1) || !check_all_args(f, args, Bool)) { return {}; }
+      case sig::BOOL2INT:
+        if(!check_arity(term, 1) || !check_all_args(term, args, Bool)) { return {}; }
         return result(Int);
-      case INT2BOOL:
-        if(!check_arity(f, 1) || !check_all_args(f, args, Int)) { return {}; }
+      case sig::INT2BOOL:
+        if(!check_arity(term, 1) || !check_all_args(term, args, Int)) { return {}; }
         return result(Bool);
-      case ZEQ: case ZNEQ: case ZLEQ: case ZGEQ: case ZLT: case ZGT:
-        if(!check_arity(f, 2) || !check_all_args(f, args, Int)) { return {}; }
+      case sig::ZEQ: case sig::ZNEQ: case sig::ZLEQ: case sig::ZGEQ: case sig::ZLT: case sig::ZGT:
+        if(!check_arity(term, 2) || !check_all_args(term, args, Int)) { return {}; }
         return result(Bool);
-      case REQ: case RNEQ: case RLEQ: case RGEQ: case RLT: case RGT:
-        if(!check_arity(f, 2) || !check_all_args(f, args, Real)) { return {}; }
+      case sig::REQ: case sig::RNEQ: case sig::RLEQ: case sig::RGEQ: case sig::RLT: case sig::RGT:
+        if(!check_arity(term, 2) || !check_all_args(term, args, Real)) { return {}; }
         return result(Bool);
-      case EQ: case NEQ: case LEQ: case GEQ: case LT: case GT:
-        if(!check_arity(f, 2) || !check_same_sort(f, args).has_value()) { return {}; }
+      case sig::EQ: case sig::NEQ: case sig::LEQ: case sig::GEQ: case sig::LT: case sig::GT:
+        if(!check_arity(term, 2) || !check_same_sort(term, args).has_value()) { return {}; }
         return result(Bool);
-      case SUBSET: case SUBSETEQ: case SUPSET: case SUPSETEQ:
-        if(!check_arity(f, 2) || !check_set_arg(f, 0, args[0]) || !check_set_arg(f, 1, args[1]) || !check_same_sort(f, args).has_value()) { return {}; }
+      case sig::SUBSET: case sig::SUBSETEQ: case sig::SUPSET: case sig::SUPSETEQ:
+        if(!check_arity(term, 2) || !check_set_arg(term, 0, args[0]) || !check_set_arg(term, 1, args[1]) || !check_same_sort(term, args).has_value()) { return {}; }
         return result(Bool);
-      case UNION: case INTERSECTION: case DIFFERENCE: case SYMMETRIC_DIFFERENCE: {
-        if((sig == UNION || sig == INTERSECTION) ? !check_min_arity(f, 1) : !check_arity(f, 2)) { return {}; }
+      case sig::UNION: case sig::INTERSECTION: case sig::DIFFERENCE: case sig::SYMMETRIC_DIFFERENCE: {
+        if((sig == sig::UNION || sig == sig::INTERSECTION) ? !check_min_arity(term, 1) : !check_arity(term, 2)) { return {}; }
         for(int i = 0; i < args.size(); ++i) {
-          if(!check_set_arg(f, i, args[i])) { return {}; }
+          if(!check_set_arg(term, i, args[i])) { return {}; }
         }
-        return check_same_sort(f, args);
+        return check_same_sort(term, args);
       }
-      case COMPLEMENT: case HULL:
-        if(!check_arity(f, 1) || !check_set_arg(f, 0, args[0])) { return {}; }
+      case sig::COMPLEMENT: case sig::HULL:
+        if(!check_arity(term, 1) || !check_set_arg(term, 0, args[0])) { return {}; }
         return args[0];
-      case CONVEX:
-        if(!check_arity(f, 1) || !check_set_arg(f, 0, args[0])) { return {}; }
+      case sig::CONVEX:
+        if(!check_arity(term, 1) || !check_set_arg(term, 0, args[0])) { return {}; }
         return result(Bool);
-      case CARD:
-        if(!check_arity(f, 1) || !check_set_arg(f, 0, args[0])) { return {}; }
+      case sig::CARD:
+        if(!check_arity(term, 1) || !check_set_arg(term, 0, args[0])) { return {}; }
         return result(Int);
-      case IN: {
-        if(!check_arity(f, 2) || !check_set_arg(f, 1, args[1])) { return {}; }
+      case sig::IN: {
+        if(!check_arity(term, 2) || !check_set_arg(term, 1, args[1])) { return {}; }
         if(args[1].sort.has_value()) {
           SortInfo elem(*args[1].sort->sub);
           if(!compatible(elem, args[0])) {
-            error(f, "`in` expects an element of sort " + elem.to_string() + ", but the element has sort " + args[0].to_string() + ".");
+            error(term, "`in` expects an element of sort " + elem.to_string() + ", but the element has sort " + args[0].to_string() + ".");
             return {};
           }
         }
         return result(Bool);
       }
-      case AND: case OR:
-        if(!check_all_args(f, args, Bool)) { return {}; }
+      case sig::AND: case sig::OR:
+        if(!check_all_args(term, args, Bool)) { return {}; }
         return result(Bool);
-      case EQUIV: case XOR:
-        if(!check_min_arity(f, 2) || !check_all_args(f, args, Bool)) { return {}; }
+      case sig::EQUIV: case sig::XOR:
+        if(!check_min_arity(term, 2) || !check_all_args(term, args, Bool)) { return {}; }
         return result(Bool);
-      case IMPLY:
-        if(!check_arity(f, 2) || !check_all_args(f, args, Bool)) { return {}; }
+      case sig::IMPLY:
+        if(!check_arity(term, 2) || !check_all_args(term, args, Bool)) { return {}; }
         return result(Bool);
-      case NOT:
-        if(!check_arity(f, 1) || !check_all_args(f, args, Bool)) { return {}; }
+      case sig::NOT:
+        if(!check_arity(term, 1) || !check_all_args(term, args, Bool)) { return {}; }
         return result(Bool);
-      case ITE:
-        if(!check_arity(f, 3) || !check_arg(f, 0, args[0], Bool)) { return {}; }
-        return check_same_sort(f, args, 1);
-      case MAXIMIZE: case MINIMIZE:
-        if(!check_arity(f, 1)) { return {}; }
+      case sig::ITE:
+        if(!check_arity(term, 3) || !check_arg(term, 0, args[0], Bool)) { return {}; }
+        return check_same_sort(term, args, 1);
+      case sig::MAXIMIZE: case sig::MINIMIZE:
+        if(!check_arity(term, 1)) { return {}; }
         if(!args[0].is(Int) && !args[0].is(Real)) {
-          error(f, "`" + name_of(f) + "` expects an argument of sort Int or Real, but the argument has sort " + args[0].to_string() + ".");
+          error(term, "`" + name_of(term) + "` expects an argument of sort Int or Real, but the argument has sort " + args[0].to_string() + ".");
           return {};
         }
         return result(Bool);
       default:
-        error(f, "Unknown symbol `" + name_of(f) + "`.");
+        error(term, "Unknown symbol `" + name_of(term) + "`.");
         return {};
     }
   }
@@ -399,29 +439,48 @@ private:
 
 } // namespace impl
 
-/** \return `true` if `f` is a well-formed formula with respect to the sorted signature, where the sorts of the variables are given by the existential quantifiers in `f` or by `env`.
+/** \return `true` if `term` (a term of `arena`) is a well-formed formula with respect to the sorted signature, where the sorts of the variables are given by the existential quantifiers in `term` or by `env`.
  * A formula has the sort `Bool`; use `sort_of_term` for terms of other sorts.
- * If `f` is not well-formed, `diag` explains the first error found. */
-template <class F, class Env = VarEnv<battery::standard_allocator>>
-bool is_wellformed(const F& f, const Env& env, WFDiagnostic<typename F::allocator_type>& diag) {
-  impl::WellformedChecker<F, Env> checker(env, diag);
-  return checker.collect_existentials(f) && checker.check_formula(f);
+ * If `term` is not well-formed, `diag` explains the first error found. */
+template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
+bool is_wellformed(const FormulaArena<Alloc>& arena, Term term, const Env& env, WFDiagnostic<Alloc>& diag) {
+  impl::WellformedChecker<Alloc, Env> checker(arena, env, diag);
+  return checker.collect_existentials(term) && checker.check_formula(term);
 }
 
 /** Same as above, when the explanation of the error is not needed. */
-template <class F, class Env = VarEnv<battery::standard_allocator>>
-bool is_wellformed(const F& f, const Env& env = Env()) {
-  WFDiagnostic<typename F::allocator_type> diag;
-  return is_wellformed(f, env, diag);
+template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
+bool is_wellformed(const FormulaArena<Alloc>& arena, Term term, const Env& env = Env()) {
+  WFDiagnostic<Alloc> diag;
+  return is_wellformed(arena, term, env, diag);
 }
 
-/** \return The sort of the term `t` if it is well-formed, where the sorts of the variables are given by `env` (and the existential quantifiers in `t`).
- * Contrarily to `TFormula::sort()`, the sort of logical variables is known, and existential quantifiers have the sort `Bool`.
+/** \return `true` if the formula held by `arena` (the conjunction of its roots) is well-formed. */
+template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
+bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env, WFDiagnostic<Alloc>& diag) {
+  impl::WellformedChecker<Alloc, Env> checker(arena, env, diag);
+  for(size_t i = 0; i < arena.roots().size(); ++i) {
+    if(!checker.collect_existentials(arena.roots()[i])) {
+      return false;
+    }
+  }
+  return checker.check_roots();
+}
+
+/** Same as above, when the explanation of the error is not needed. */
+template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
+bool is_wellformed(const FormulaArena<Alloc>& arena, const Env& env = Env()) {
+  WFDiagnostic<Alloc> diag;
+  return is_wellformed(arena, env, diag);
+}
+
+/** \return The sort of `t` (a term of `arena`) if it is well-formed, where the sorts of the variables are given by `env` (and the existential quantifiers in `t`).
+ * Contrarily to `FormulaArena::sort`, the sort of logical variables is known, and existential quantifiers have the sort `Bool`.
  * The result is `{}` if `t` is not well-formed, or if its sort is a set of unknown elements (e.g., the empty set). */
-template <class F, class Env = VarEnv<battery::standard_allocator>>
-std::optional<Sort<typename F::allocator_type>> sort_of_term(const F& t, const Env& env = Env()) {
-  WFDiagnostic<typename F::allocator_type> diag;
-  impl::WellformedChecker<F, Env> checker(env, diag);
+template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
+std::optional<Sort<Alloc>> sort_of_term(const FormulaArena<Alloc>& arena, Term t, const Env& env = Env()) {
+  WFDiagnostic<Alloc> diag;
+  impl::WellformedChecker<Alloc, Env> checker(arena, env, diag);
   if(!checker.collect_existentials(t)) { return {}; }
   auto s = checker.infer(t);
   if(s.has_value() && s->sort.has_value()) {

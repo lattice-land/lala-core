@@ -16,8 +16,6 @@ TEST(NBitsetTest, BotTopTests) {
   bot_top_test(NBit(1000, 1000));
 }
 
-
-
 TEST(NBitsetTest, JoinMeetTest) {
   join_meet_generic_test(NBit::bot(), NBit::top());
   join_meet_generic_test(NBit(0), NBit(0));
@@ -59,7 +57,6 @@ TEST(NBitsetTest, OrderTest) {
   EXPECT_TRUE(NBit::from_set({-2, 1000}) >= NBit::from_set({1000}));
   EXPECT_TRUE(NBit::from_set({-2, 1000}) >= NBit::from_set({-2}));
 }
-
 
 /** `neg` and `abs` refine the current element in place, so we apply them to a
  * fresh (top) bitset to observe the image of `x`. */

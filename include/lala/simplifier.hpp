@@ -8,7 +8,6 @@
 #include "abstract_deps.hpp"
 #include "battery/dynamic_bitset.hpp"
 
-
 namespace lala {
 
 struct SimplifierStats {
@@ -46,7 +45,7 @@ struct SimplifierStats {
  *  3. Removing entailed formulas.
  *  4. Removing variable equality by tracking equivalence classes.
  *
- * The simplified formula can be obtained by calling `deinterpret()`.
+ * The simplified formula is written in place in the arena by calling `deinterpret(arena, substitute)`.
  * Given a solution to the simplified formula, the value of the variables deleted can be obtained by calling `print_variable()`.
  */
 template<class A, class Allocator>
@@ -63,7 +62,6 @@ public:
 
   template<class A2, class Alloc2>
   friend class Simplifier;
-
 
 private:
   /** The abstract type of the variables of the underlying store, in `env`. */
@@ -142,12 +140,13 @@ public:
    * Further, we eliminate all constraints in `tnf` that are not in TNF.
    * (It is the existential quantifiers and unary constraints that are re-generated from the underlying store later.)
    */
-  template <class Seq>
-  CUDA void initialize_tnf(int num_vars, const Seq& tnf) {
+  /** `tnf` are terms of `arena`. */
+  template <class Alloc2>
+  CUDA void initialize_tnf(int num_vars, const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf) {
     initialize(num_vars, tnf.size());
     int z = 0;
     for(int i = 0; i < tnf.size(); ++i) {
-      if(!is_tnf(tnf[i])) {
+      if(!is_tnf(arena, tnf[i])) {
         ++z;
         eliminate(eliminated_formulas, i);
       }
@@ -156,13 +155,12 @@ public:
 
 public:
 
-  // `f` must be a formula from `formulas`.
-  CUDA AVar var_of(const TFormula<allocator_type>& f) const {
-    using F = TFormula<allocator_type>;
-    assert(f.is(F::LV));
-    assert(env.variable_of(f.lv()).has_value());
-    assert(env.variable_of(f.lv())->get().avar_of(store_aty).has_value());
-    return env.variable_of(f.lv())->get().avar_of(store_aty).value();
+  /** The variable of the store of `term`, a variable occurrence (immediate: no arena is needed). */
+  CUDA AVar var_of(Term term) const {
+    assert(term.is_var());
+    assert(env.variable_of(term.var()).has_value());
+    assert(env.variable_of(term.var())->get().avar_of(store_aty).has_value());
+    return env.variable_of(term.var())->get().avar_of(store_aty).value();
   }
 
 public:
@@ -224,25 +222,24 @@ public:
    * For each pair of TNF constraints `x = y op z` and `x' = y' op' z'`, whenever `[y'] = [y]`, `op = op'` and `[z] = [z']`, we add the equivalence `x = x'` and eliminate the second constraint.
    * Note that [x] represents the equivalence class of `x`.
    * To avoid an algorithm running in O(n^2), we use a hash map to detect syntactical equivalence between `y op z` and `y' op z'`.
-   * Further, for commutative operators, we redefine the equality function.
+   * The operands of a commutative operator are ordered, so `y op z` and `z op y` have the same key.
    *
    * This algorithm is applied until a fixpoint is reached.
    * \return If any change has been made.
    */
-  template <class Seq>
-  CUDA bool i_cse(const Seq& tnf, SimplifierStats& stats) {
-    auto hash = [](const std::tuple<int,Sig,int> &right_tnf) {
-      return static_cast<size_t>(std::get<0>(right_tnf))
-           * static_cast<size_t>(std::get<1>(right_tnf))
-           * static_cast<size_t>(std::get<2>(right_tnf));
+  template <class Alloc2>
+  CUDA bool i_cse(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats) {
+    // The key `(y, op, z)` of `y op z`, where `y` and `z` are representatives of their equivalence class.
+    using key_type = std::tuple<int, SymID, int>;
+    // The two variables are packed in 64 bits with the operator, and all the bits are mixed (finalizer of SplitMix64), so the bucket depends on every component.
+    auto hash = [](const key_type& key) {
+      uint64_t h = (static_cast<uint64_t>(static_cast<uint32_t>(std::get<0>(key))) << 32) | static_cast<uint32_t>(std::get<2>(key));
+      h ^= static_cast<uint64_t>(std::get<1>(key).id()) * 0x9e3779b97f4a7c15ull;
+      h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+      h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+      return static_cast<size_t>(h ^ (h >> 31));
     };
-    // This equality function also checks for commutative operators (in which case the hash will also be the same).
-    auto equal = [](const std::tuple<int,Sig,int> &l, const std::tuple<int,Sig,int> &r){
-      return std::get<1>(l) == std::get<1>(r)
-        && ((std::get<0>(l) == std::get<0>(r) && std::get<2>(l) == std::get<2>(r))
-         || (is_commutative(std::get<1>(l)) && std::get<0>(l) == std::get<2>(r) && std::get<2>(l) == std::get<0>(r)));
-    };
-    std::unordered_map<std::tuple<int,Sig,int>, int, decltype(hash), decltype(equal)> cs(tnf.size(), hash, equal);
+    std::unordered_map<key_type, int, decltype(hash)> cs(tnf.size(), hash);
     bool has_changed = false;
     bool local_has_changed = true;
     while(local_has_changed) {
@@ -251,10 +248,13 @@ public:
       cs.clear();
       for(int i = 0; i < tnf.size(); ++i) {
         if(!eliminated_formulas.test(i)) {
-          int x = find(var_of(tnf[i].seq(0)).vid());
-          int y = find(var_of(tnf[i].seq(1).seq(0)).vid());
-          int z = find(var_of(tnf[i].seq(1).seq(1)).vid());
-          Sig op = tnf[i].seq(1).sig();
+          int x = find(var_of(arena.child(tnf[i], 0)).vid());
+          int y = find(var_of(arena.child(tnf[i], 1, 0)).vid());
+          int z = find(var_of(arena.child(tnf[i], 1, 1)).vid());
+          SymID op = arena.op(arena.child(tnf[i], 1));
+          if(is_commutative(op) && z < y) {
+            std::swap(y, z);
+          }
           auto p = cs.insert(std::make_pair(std::make_tuple(y, op, z), x));
           if(!p.second) { // `p.second` is false if we detect a collision.
             local_has_changed |= replace_by_equivalence(x, p.first->second, i, eliminated_constraints_by_icse);
@@ -269,12 +269,11 @@ public:
     return has_changed;
   }
 
-  /** Perform algebraic simplification on the TNF.
-   * The non-eliminated constraints are assumed to be in TNF.
-   */
-  template <class Seq>
-  CUDA bool algebraic_simplify(Seq& tnf, SimplifierStats& stats) {
-    using F = typename Seq::value_type;
+  /** Perform algebraic simplification on the TNF of `arena`: its roots, at the positions given to `initialize_tnf`.
+   * Two rewritings edit a constraint in place (its blocks are not shared): `x = y + y` into `x = y * 2`, and `x = min(x, y)` (resp. `max`) into `1 = (x <= y)` (resp. `1 = (y <= x)`). */
+  template <class Alloc2>
+  bool algebraic_simplify(FormulaArena<Alloc2>& arena, SimplifierStats& stats) {
+    battery::span<const Term> tnf = arena.roots();
     constexpr universe_type ZERO(0,0);
     constexpr universe_type ONE(1,1);
     auto& vstore = *sub;
@@ -283,10 +282,10 @@ public:
     bool has_changed = false;
     for(int i = 0; i < tnf.size(); ++i) {
       if(!eliminated_formulas.test(i)) {
-        int x = find(var_of(tnf[i].seq(0)).vid());
-        int y = find(var_of(tnf[i].seq(1).seq(0)).vid());
-        int z = find(var_of(tnf[i].seq(1).seq(1)).vid());
-        Sig sig = tnf[i].seq(1).sig();
+        int x = find(var_of(arena.child(tnf[i], 0)).vid());
+        int y = find(var_of(arena.child(tnf[i], 1, 0)).vid());
+        int z = find(var_of(arena.child(tnf[i], 1, 1)).vid());
+        SymID sig = arena.op(arena.child(tnf[i], 1));
         bool x_is_c = vstore[x].lb() == vstore[x].ub();
         bool y_is_c = vstore[y].lb() == vstore[y].ub();
         bool z_is_c = vstore[z].lb() == vstore[z].ub();
@@ -295,7 +294,7 @@ public:
           std::swap(y, z);
         }
         switch(sig) {
-          case ZADD: {
+          case sig::ZADD: {
             /** x = x + z -> z = 0 and  x = y + x -> y = 0 */
             if(x == y || x == z) {
               int y2 = x == y ? z : y;
@@ -308,14 +307,12 @@ public:
             }
             /** x = y + y -> x = y * 2 */
             else if(y == z) {
-              tnf[i].seq(1) = F::make_binary(
-                F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, y})),
-                ZMUL,
-                F::make_lvar(UNTYPED, SymID("__CONSTANT_2")));
+              Term mul = arena.make(sig::ZMUL, {Term::var(env.name_of(AVar{store_aty, y})), Term::var(SymID("__CONSTANT_2"))});
+              arena.children_mut(tnf[i])[1] = mul;
             }
             break;
           }
-          case ZMUL: {
+          case sig::ZMUL: {
             /** x = x * k -> x = 0 (if k != 1), true otherwise. */
             if(x == y && z_is_c) {
               if(vstore[z] != ONE) {
@@ -346,7 +343,7 @@ public:
             }
             break;
           }
-          case ZEDIV: {
+          case sig::ZEDIV: {
             /** x = 1/x -> x \in {-1,1} (over-approximated so the constraint cannot not eliminated) */
             if(vstore[y] == ONE && x == z) {
               has_changed |= vstore[x].meet(universe_type(-1,1));
@@ -369,7 +366,7 @@ public:
             }
             break;
           }
-          case ZEMOD: {
+          case sig::ZEMOD: {
             /** x = x mod x -> x = 0 */
             if(x == y && y == z) {
               vstore[x].meet(ZERO);
@@ -390,8 +387,8 @@ public:
             }
             break;
           }
-          case ZMIN:
-          case ZMAX: {
+          case sig::ZMIN:
+          case sig::ZMAX: {
             /** x = min/max(y, y) -> x = y */
             if(y == z) {
               replace_by_equivalence(x, y, i, stats.eliminated_constraints_by_as());
@@ -401,19 +398,18 @@ public:
             else if(x == y || x == z) {
               int y2 = x == y ? z : y;
               int x2 = x;
-              if(sig == ZMAX) {
+              if(sig == sig::ZMAX) {
                 std::swap(x2, y2);
               }
-              tnf[i].seq(0) = F::make_lvar(UNTYPED, SymID("__CONSTANT_1"));
-              tnf[i].seq(1) = F::make_binary(
-                F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, x2})),
-                ZLEQ,
-                F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, y2})));
+              Term leq = arena.make(sig::ZLEQ, {Term::var(env.name_of(AVar{store_aty, x2})), Term::var(env.name_of(AVar{store_aty, y2}))});
+              auto cs = arena.children_mut(tnf[i]);
+              cs[0] = Term::var(SymID("__CONSTANT_1"));
+              cs[1] = leq;
             }
             break;
           }
-          case EQUIV:
-          case ZEQ: {
+          case sig::EQUIV:
+          case sig::ZEQ: {
             if(vstore[x] == ONE) {
               replace_by_equivalence(y, z, i, stats.eliminated_equality_constraints());
             }
@@ -436,7 +432,7 @@ public:
             }
             break;
           }
-          case ZLEQ: {
+          case sig::ZLEQ: {
             /** x = (x <= k) -> x = 0 (k < 0), x = 1 (k > 0), false (k = 0) */
             if(x == y && z_is_c) {
               int k = vstore[z].lb();
@@ -525,10 +521,11 @@ public:
    * `is_entailed(c)` must tell whether the constraint `c` is entailed; deciding that requires
    * interpreting `c` in the sub-domain, which is the job of the interpretation layer, not of the
    * simplifier. */
-  template <class Seq, class IsEntailed>
-  CUDA void eliminate_entailed_constraints(const Seq& tnf, SimplifierStats& stats, IsEntailed&& is_entailed) {
+  /** `is_entailed` is called on the constraints of `tnf`, terms of `arena`. */
+  template <class Alloc2, class IsEntailed>
+  CUDA void eliminate_entailed_constraints(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats, IsEntailed&& is_entailed) {
     for(int i = 0; i < tnf.size(); ++i) {
-      if(!is_tnf(tnf[i]) || eliminated_formulas.test(i)) {
+      if(!is_tnf(arena, tnf[i]) || eliminated_formulas.test(i)) {
         continue;
       }
       if(is_entailed(tnf[i])) {
@@ -537,15 +534,15 @@ public:
     }
   }
 
-  template <class Seq>
-  CUDA void eliminate_useless_variables(const Seq& tnf, SimplifierStats& stats) {
+  template <class Alloc2>
+  CUDA void eliminate_useless_variables(const FormulaArena<Alloc2>& arena, battery::span<const Term> tnf, SimplifierStats& stats) {
     /** Keep only the variables that are representative and occur in at least one TNF constraint. */
     eliminated_variables.set();
     for(int i = 0; i < tnf.size(); ++i) {
       if(!eliminated_formulas.test(i)) {
-        eliminated_variables.set(find(var_of(tnf[i].seq(0)).vid()), false);
-        eliminated_variables.set(find(var_of(tnf[i].seq(1).seq(0)).vid()), false);
-        eliminated_variables.set(find(var_of(tnf[i].seq(1).seq(1)).vid()), false);
+        eliminated_variables.set(find(var_of(arena.child(tnf[i], 0)).vid()), false);
+        eliminated_variables.set(find(var_of(arena.child(tnf[i], 1, 0)).vid()), false);
+        eliminated_variables.set(find(var_of(arena.child(tnf[i], 1, 1)).vid()), false);
       }
     }
     // The bitset can contain more 1s than the number of variables, hence we adjust the value using `vars()`.
@@ -563,103 +560,92 @@ public:
   }
 
 private:
-  /** The logical constant denoting the value of the fixed universe `u`.
-   * \pre `u` must be a singleton. */
-  template <class F, class U>
-  CUDA F constant_of(const U& u) const {
-    return F::make_z(u.lb().load());
-  }
-
   /** The logical constraint describing the domain `u` of the variable `x`. */
-  template <class F, class U>
-  CUDA NI F domain_of(AVar x, const U& u) const {
-    if(u.is_bot()) { return F::make_false(); }
-    if(u.is_top()) { return F::make_true(); }
-    F var = F::make_lvar(UNTYPED, env.name_of(x));
+  template <class Alloc2, class U>
+  Term domain_of(FormulaArena<Alloc2>& arena, AVar x, const U& u) const {
+    if(u.is_bot()) { return Term::boolean(false); }
+    if(u.is_top()) { return Term::boolean(true); }
+    Term var = Term::var(env.name_of(x));
     if(u.lb().is_top()) {
-      return F::make_binary(var, ZLEQ, F::make_z(u.ub().load()), UNTYPED, get_allocator());
+      return arena.make(sig::ZLEQ, {var, arena.make_int(u.ub().load())});
     }
     else if(u.ub().is_top()) {
-      return F::make_binary(var, ZGEQ, F::make_z(u.lb().load()), UNTYPED, get_allocator());
+      return arena.make(sig::ZGEQ, {var, arena.make_int(u.lb().load())});
     }
-    logic_set<F> dom(1, get_allocator());
-    dom[0] = battery::make_tuple(F::make_z(u.lb().load()), F::make_z(u.ub().load()));
-    return F::make_binary(var, IN, F::make_set(std::move(dom)), UNTYPED, get_allocator());
+    Term set = arena.make_set({arena.make_int(u.lb().load()), arena.make_int(u.ub().load())});
+    return arena.make(sig::IN, {var, set});
   }
 
-  template <class F>
-  void substitute_var(F& f) const {
-    if(f.is_variable()) {
-      AVar x = var_of(f);
-      // Note: `find` is non-const, and anyways, `eliminate_useless_variables` is called before, hence find(x) = equivalence_classes[x].
-      int root = equivalence_classes[x.vid()];
-      if(x.vid() != root) {
-        x = AVar{store_aty, root};
-        f = F::make_lvar(store_aty, env.name_of(x));
-      }
-      /** If the variable is eliminated, but still appear in a constraint at this stage, it means it's an "extra" constraint not in TNF, and therefore substitute the variable by its constant. */
-      if(eliminated_variables.test(x.vid())) {
-        auto k = constant_of<F>((*sub)[x.vid()]);
-        if(env[x].sort.is_bool() && k.is(F::Z)) {
-          f = k.z() == 0 ? F::make_false() : F::make_true();
-        }
-        else {
-          f = std::move(k);
-        }
-      }
+  /** The representative of `term` (a variable), or its constant if it is eliminated.
+   * If the variable is eliminated, but still appears in a constraint at this stage, it is an "extra" constraint not in TNF: the variable is substituted by its constant. */
+  template <class Alloc2>
+  Term substitute_var(FormulaArena<Alloc2>& arena, Term term) const {
+    AVar x = var_of(term);
+    int root = equivalence_classes[x.vid()];
+    if(x.vid() != root) {
+      x = AVar{store_aty, root};
+      term = Term::var(env.name_of(x));
     }
+    if(eliminated_variables.test(x.vid())) {
+      logic_int k = (*sub)[x.vid()].lb().load();
+      if(env[x].sort.is_bool()) {
+        return Term::boolean(k != 0);
+      }
+      return arena.make_int(k);
+    }
+    return term;
   }
 
 public:
-  /** Given any formula (not necessarily in TNF), we substitute each variable with its representative variable or a constant if it got eliminated. */
-  template <class F>
-  CUDA void substitute(F& f) const {
-    f.inplace_map([this](F& leaf, const F&) { substitute_var(leaf); });
+  /** Given `term` (any formula, not necessarily in TNF), substitute in place each variable by its representative, or by its constant if it is eliminated.
+   * \return `term`, or the substituted variable if `term` is a variable. */
+  template <class Alloc2>
+  Term substitute(FormulaArena<Alloc2>& arena, Term term) const {
+    if(term.is_var()) {
+      return substitute_var(arena, term);
+    }
+    if(arena.is_app(term)) {
+      size_t n = arena.arity(term);
+      for(size_t i = 0; i < n; ++i) {
+        Term c = arena.child(term, i);
+        Term substituted = substitute(arena, c);
+        if(substituted != c) {
+          arena.children_mut(term)[i] = substituted;
+        }
+      }
+    }
+    return term;
   }
 
-private:
-  // Deinterpret the existential quantifiers (only one per equivalence classes), and the domain of each variable.
-  template <class Seq>
-  CUDA void deinterpret_vars(Seq& seq) {
-    using F = TFormula<allocator_type>;
+  /** The stage `deinterpret` on `arena`, in place: the roots become the existentials and the domains of the remaining variables,
+   * followed by the non-eliminated constraints of the TNF (the roots at the positions given to `initialize_tnf`), substituted if `substitute`. */
+  template <class Alloc2>
+  void deinterpret(FormulaArena<Alloc2>& arena, bool substitute) {
+    if(is_bot()) {
+      arena.clear_roots();
+      arena.push_root(Term::boolean(false));
+      return;
+    }
+    if(eliminated_variables.all() || eliminated_formulas.all()) {
+      arena.clear_roots();
+      return;
+    }
+    battery::vector<Term, Alloc2> rs(arena.get_allocator());
     for(int i = 0; i < equivalence_classes.size(); ++i) {
       if(equivalence_classes[i] == i && !eliminated_variables.test(i)) {
         const auto& x = env[AVar{store_aty, i}];
-        seq.push_back(F::make_exists(UNTYPED, x.name, x.sort));
-        seq.push_back(domain_of<F>(AVar{store_aty, i}, constants[i]));
+        rs.push_back(arena.make_exists(x.name, x.sort));
+        rs.push_back(domain_of(arena, AVar{store_aty, i}, constants[i]));
       }
     }
-  }
-
-  template <class Seq1, class Seq2>
-  CUDA void deinterpret_constraints(Seq1& seq, const Seq2& formulas, bool enable_substitute = false) {
-    // Deinterpret the simplified formulas.
-    for(int i = 0; i < formulas.size(); ++i) {
+    for(size_t i = 0; i < arena.roots().size(); ++i) {
       if(!eliminated_formulas.test(i)) {
-        seq.push_back(formulas[i]);
-        if(enable_substitute) {
-          substitute(seq.back());
-        }
+        Term root = arena.roots()[i];
+        rs.push_back(substitute ? this->substitute(arena, root) : root);
       }
     }
+    arena.set_roots(battery::span<const Term>(rs.data(), rs.size()));
   }
-
-public:
-  template <class Seq>
-  CUDA NI TFormula<allocator_type> deinterpret(const Seq& source, bool substitute) {
-    using F = TFormula<allocator_type>;
-    typename F::Sequence seq(get_allocator());
-    if(is_bot()) {
-      return F::make_false();
-    }
-    if(eliminated_variables.all() || eliminated_formulas.all()) {
-      return F::make_true();
-    }
-    deinterpret_vars(seq);
-    deinterpret_constraints(seq, source, substitute);
-    return seq.size() == 0 ? F::make_true() : F::make_nary(AND, std::move(seq));
-  }
-
 };
 
 } // namespace lala
