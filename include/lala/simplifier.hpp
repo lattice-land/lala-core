@@ -185,8 +185,8 @@ public:
     }
   }
 
-  template <class Alloc, class Abs, class Env>
-  CUDA void print_interval(const LVar<Alloc>& vname, const Env& benv, const Abs& b) const {
+  template <class Abs, class Env>
+  CUDA void print_interval(SymID vname, const Env& benv, const Abs& b) const {
     assert(env.variable_of(vname).has_value());
     const auto& local_var = env.variable_of(vname)->get();
     assert(local_var.avar_of(store_aty).has_value());
@@ -194,7 +194,8 @@ public:
     const auto& rep_name = env.name_of(AVar{store_aty, rep});
     auto benv_variable = benv.variable_of(rep_name);
     if(benv_variable.has_value()) {
-      benv_variable->get().sort.print_interval(b.project(benv_variable->get().avars[0]));
+      assert(benv_variable->get().avar_of(store_aty).has_value());
+      benv_variable->get().sort.print_interval(b.project(benv_variable->get().avar_of(store_aty)->vid()));
     }
     else {
       local_var.sort.print_interval(constants[rep]);
@@ -291,8 +292,9 @@ public:
   template <class Seq>
   CUDA bool algebraic_simplify(Seq& tnf, SimplifierStats& stats) {
     using F = typename Seq::value_type;
-    universe_type ZERO(universe_type::LB::pre_universe::zero(),universe_type::LB::pre_universe::zero());
-    universe_type ONE(universe_type::LB::pre_universe::one(),universe_type::LB::pre_universe::one());
+    using value_type = typename universe_type::value_type;
+    const universe_type ZERO(value_type{0}, value_type{0});
+    const universe_type ONE(value_type{1}, value_type{1});
     auto& vstore = *sub;
     size_t elim_cons = stats.eliminated_constraints_by_as();
     size_t elim_eq = stats.eliminated_equality_constraints();
@@ -327,7 +329,7 @@ public:
               tnf[i].seq(1) = F::make_binary(
                 F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, y})),
                 ZMUL,
-                F::make_lvar(UNTYPED, SymID("__CONSTANT_2")));
+                F::make_lvar(UNTYPED, SymID("__CONSTANT_Z_2")));
             }
             break;
           }
@@ -420,7 +422,7 @@ public:
               if(sig == ZMAX) {
                 std::swap(x2, y2);
               }
-              tnf[i].seq(0) = F::make_lvar(UNTYPED, SymID("__CONSTANT_1"));
+              tnf[i].seq(0) = F::make_lvar(UNTYPED, SymID("__CONSTANT_Z_1"));
               tnf[i].seq(1) = F::make_binary(
                 F::make_lvar(UNTYPED, env.name_of(AVar{store_aty, x2})),
                 ZLEQ,

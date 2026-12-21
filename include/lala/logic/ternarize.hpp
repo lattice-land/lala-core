@@ -3,8 +3,26 @@
 
 #include "ast.hpp"
 #include "env.hpp"
+#include <algorithm>
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
 
 namespace lala {
+
+/** Constants introduced by the ternarization are named after their value:
+ * - `__CONSTANT_Z_<v>` for an integer `v` (`m` stands for the minus sign, e.g. `__CONSTANT_Z_m5`).
+ * - `__CONSTANT_R_<readable>_<lb bits>_<ub bits>` for a real number approximated by `[lb..ub]`, e.g. `__CONSTANT_R_2.5_4004000000000000_4004000000000000`.
+ *   `<readable>` is only meant for humans, `m` stands for a minus sign and the exponent has no `+` (e.g. `m3.75`, `1em09`):
+ *     - When `[lb..ub]` is the tightest approximation of a real number `r` (`lb = ub = r`, or `lb < r < ub` are two consecutive doubles), it is the shortest decimal number in `[lb..ub]`, which is `r` itself when `r` is a decimal literal with at most 15 significant digits.
+ *       For instance, the literal `0.1` is approximated by `[0.09999999999999999167..0.10000000000000000555]` and is named `__CONSTANT_R_0.1_3fb9999999999999_3fb999999999999a`.
+ *     - Otherwise, it is `<lb>_<ub>` where each bound is written with the shortest decimal representation that reads back to it (e.g. `m1_2` for `[-1..2]`).
+ *   `<lb bits>` and `<ub bits>` are the IEEE 754 bit patterns of the doubles in 16 hexadecimal digits each, they make the name exact (two different intervals never share a name) and the value is recovered from them alone. */
+inline const std::string int_constant_prefix = "__CONSTANT_Z_";
+inline const std::string real_constant_prefix = "__CONSTANT_R_";
 
 template <class F>
 bool is_constant_var(const F& x) {
@@ -15,11 +33,176 @@ bool is_constant_var(const F& x) {
 }
 
 template <class F>
+bool is_int_constant_var(const F& x) {
+  return x.is(F::LV) && x.lv().str().starts_with(int_constant_prefix);
+}
+
+template <class F>
+bool is_real_constant_var(const F& x) {
+  return x.is(F::LV) && x.lv().str().starts_with(real_constant_prefix);
+}
+
+inline std::string int_constant_name(logic_int v) {
+  return int_constant_prefix + (v < 0 ? "m" : "") + std::to_string(v < 0 ? -v : v);
+}
+
+namespace impl {
+  /** Number of characters of `<lb bits>_<ub bits>` at the end of a real constant name. */
+  inline constexpr size_t real_constant_bits_length = 16 + 1 + 16;
+
+  /** Shortest decimal representation of `d` that reads back to `d`, with `m` instead of the minus signs (`-3.75` is `m3.75`, `1e-09` is `1em09`) and without `+`. */
+  inline std::string readable_double(double d) {
+    char buf[64];
+    auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), d);
+    assert(ec == std::errc());
+    std::string res;
+    for(char* c = buf; c != end; ++c) {
+      if(*c == '-') { res += 'm'; }
+      else if(*c != '+') { res += *c; }
+    }
+    return res;
+  }
+
+  /** The positive decimal number `d1.d2...dn * 10^exp` where `digits = d1d2...dn`, `d1 != 0` and `dn != 0` (unless the number is `d1`). */
+  struct Decimal {
+    std::string digits;
+    int exp;
+  };
+
+  /** The exact value of the positive and finite double `d` (every double is a decimal number with at most 767 significant digits). */
+  inline Decimal exact_decimal(double d) {
+    assert(d > 0 && std::isfinite(d));
+    char buf[800];
+    auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), d, std::chars_format::scientific, 780);
+    assert(ec == std::errc());
+    std::string s(buf, end); // "d.ddd...e[+-]xx"
+    size_t e = s.find('e');
+    Decimal res{s.substr(0, 1) + s.substr(2, e - 2), std::stoi(s.substr(e + 1))};
+    while(res.digits.size() > 1 && res.digits.back() == '0') { res.digits.pop_back(); }
+    return res;
+  }
+
+  /** The smallest decimal number with at most `p` significant digits which is greater than or equal to `x`. */
+  inline Decimal round_up(const Decimal& x, size_t p) {
+    if(x.digits.size() <= p) { return x; }
+    Decimal res{x.digits.substr(0, p), x.exp};
+    /** The discarded digits are not all zeros (`x.digits` has no trailing zero), so we add one unit in the last kept place. */
+    int i = static_cast<int>(p) - 1;
+    while(i >= 0 && res.digits[i] == '9') { res.digits[i--] = '0'; }
+    if(i < 0) { // 99...9 + 1 = 100...0
+      res.digits = "1";
+      res.exp++;
+    }
+    else {
+      res.digits[i]++;
+    }
+    while(res.digits.size() > 1 && res.digits.back() == '0') { res.digits.pop_back(); }
+    return res;
+  }
+
+  inline bool leq(const Decimal& a, const Decimal& b) {
+    if(a.exp != b.exp) { return a.exp < b.exp; }
+    for(size_t i = 0; i < std::max(a.digits.size(), b.digits.size()); ++i) {
+      char da = i < a.digits.size() ? a.digits[i] : '0';
+      char db = i < b.digits.size() ? b.digits[i] : '0';
+      if(da != db) { return da < db; }
+    }
+    return true;
+  }
+
+  /** The decimal number with the fewest significant digits in `[lb..ub]`, and the smallest one among those (`0 < lb <= ub`, both finite).
+   * For each number of significant digits `p`, the smallest decimal with `p` digits greater than or equal to `lb` is the only candidate. */
+  inline Decimal shortest_decimal_in(double lb, double ub) {
+    Decimal l = exact_decimal(lb);
+    Decimal u = exact_decimal(ub);
+    for(size_t p = 1; ; ++p) {
+      Decimal c = round_up(l, p);
+      if(leq(c, u)) { return c; } // terminates at the latest when `p = l.digits.size()`, then `c = l`.
+    }
+  }
+
+  /** Fixed notation for exponents in [-4, 15], scientific notation otherwise (`1em09`, `6.02214076e23`). */
+  inline std::string to_string(const Decimal& x) {
+    const std::string& d = x.digits;
+    if(x.exp >= 0 && x.exp <= 15) {
+      size_t int_digits = x.exp + 1;
+      if(d.size() <= int_digits) { return d + std::string(int_digits - d.size(), '0'); }
+      return d.substr(0, int_digits) + "." + d.substr(int_digits);
+    }
+    if(x.exp < 0 && x.exp >= -4) {
+      return "0." + std::string(-x.exp - 1, '0') + d;
+    }
+    char e[8];
+    snprintf(e, sizeof(e), "%02d", std::abs(x.exp));
+    return d.substr(0, 1) + (d.size() > 1 ? "." + d.substr(1) : "") + "e" + (x.exp < 0 ? "m" : "") + e;
+  }
+
+  /** The readable part of the name of the real constant `[lb..ub]` (see `real_constant_name`). */
+  inline std::string readable_real(double lb, double ub) {
+    bool tightest = std::isfinite(lb) && std::isfinite(ub) && (lb == ub || std::nextafter(lb, INFINITY) == ub);
+    if(!tightest) {
+      return lb == ub ? readable_double(lb) : readable_double(lb) + "_" + readable_double(ub);
+    }
+    if(lb <= 0 && 0 <= ub) { return "0"; }
+    if(ub < 0) { return "m" + to_string(shortest_decimal_in(-ub, -lb)); }
+    return to_string(shortest_decimal_in(lb, ub));
+  }
+}
+
+inline std::string real_constant_name(const logic_real& r) {
+  double lb = battery::get<0>(r);
+  double ub = battery::get<1>(r);
+  uint64_t lb_bits = std::bit_cast<uint64_t>(lb);
+  uint64_t ub_bits = std::bit_cast<uint64_t>(ub);
+  std::string readable = impl::readable_real(lb, ub);
+  char bits[impl::real_constant_bits_length + 1];
+  snprintf(bits, sizeof(bits), "%016llx_%016llx",
+    static_cast<unsigned long long>(lb_bits), static_cast<unsigned long long>(ub_bits));
+  return real_constant_prefix + readable + "_" + bits;
+}
+
+/** The value of an integer constant `__CONSTANT_Z_*`. */
+template <class F>
 int value_of_constant(const F& x) {
-  assert(is_constant_var(x));
-  std::string varname = x.lv().str().substr(13);
+  assert(is_int_constant_var(x));
+  std::string varname = x.lv().str().substr(int_constant_prefix.size());
   varname[0] = varname[0] == 'm' ? '-' : varname[0];
   return std::stoi(varname);
+}
+
+/** The value of a real constant `__CONSTANT_R_*`. */
+template <class F>
+logic_real value_of_real_constant(const F& x) {
+  assert(is_real_constant_var(x));
+  /** The readable part is ignored: the value is read from the bit patterns at the end of the name. */
+  const std::string& name = x.lv().str();
+  assert(name.size() > real_constant_prefix.size() + impl::real_constant_bits_length);
+  std::string bits = name.substr(name.size() - impl::real_constant_bits_length);
+  double lb = std::bit_cast<double>(static_cast<uint64_t>(std::stoull(bits.substr(0, 16), nullptr, 16)));
+  double ub = std::bit_cast<double>(static_cast<uint64_t>(std::stoull(bits.substr(17), nullptr, 16)));
+  return battery::make_tuple(lb, ub);
+}
+
+/** The constant formula named by the constant variable `x` (integer or real). */
+template <class F>
+F constant_of(const F& x) {
+  if(is_real_constant_var(x)) {
+    return F::make_real(value_of_real_constant(x));
+  }
+  return F::make_z(value_of_constant(x));
+}
+
+/** `true` if the constant variable `x` is exactly `v`, either as the integer `v` or as the real interval `[v..v]`. */
+template <class F>
+bool constant_equals(const F& x, int v) {
+  if(is_int_constant_var(x)) {
+    return value_of_constant(x) == v;
+  }
+  if(is_real_constant_var(x)) {
+    auto r = value_of_real_constant(x);
+    return battery::get<0>(r) == v && battery::get<1>(r) == v;
+  }
+  return false;
 }
 
 template <class F>
@@ -92,7 +275,6 @@ private:
   battery::vector<F, allocator_type> existentials;
   /** The position in `existentials` of each variable. */
   std::unordered_map<SymID, int> name2exists;
-  std::unordered_map<std::string, logic_real> realconstants;
   unsigned int introduced_int_vars;
   unsigned int introduced_bool_vars;
   unsigned int introduced_real_vars; 
@@ -127,31 +309,15 @@ private:
     return introduce_var(name, Sort<allocator_type>(Sort<allocator_type>::Real), false);
   }
 
+  /** A temporary variable for the result of an integer operation: an integer if `is_using_z`, a real otherwise (the underlying domain is over floating-point numbers). */
+  F introduce_arith_var() {
+    return is_using_z ? introduce_int_var() : introduce_real_var();
+  }
+
 public:
   F ternarize_constant(const F& f) {
     assert(f.is(F::Z) || f.is(F::B) || f.is(F::R));
-    std::string name;
-    if (f.is(F::Z) || f.is(F::B)) {
-      auto value = f.to_z(); 
-      name = "__CONSTANT_Z_" + (value < 0 ? std::string("m") : std::string("")) + std::to_string(std::abs(value));
-    }
-    else {
-      auto value = f.to_r();
-      double lb = battery::get<0>(value);
-      bool is_existing = false;
-      for (const auto& it : realconstants) {
-        if (it.second == value) {
-          name = it.first;
-          is_existing = true;
-          break;
-        }
-      }
-      if (!is_existing) {
-        name = "__CONSTANT_R_" + std::to_string(introduced_constants) + (lb < 0 ? std::string("_m") : std::string("_")) + std::to_string(std::abs(lb));
-        realconstants[name] = value;
-      }
-    }
-
+    std::string name = f.is(F::R) ? real_constant_name(f.r()) : int_constant_name(f.to_z());
     // if the constant is already a logical variable, we return it.
     SymID var_name(name);
     if (name2exists.contains(var_name) || env.contains(var_name)) {
@@ -162,24 +328,11 @@ public:
     return var;
   }
 
-  F create_constant(F x) {
-    if(realconstants.contains(x.lv().data()) && !is_using_z) {
-      return F::make_real(realconstants[x.lv().data()]);
-    }
-    else if (is_constant_var(x) && is_using_z) {
-      return F::make_z(value_of_constant(x));
-    }
-    return x;
-  }
-
+  /** The constant `value` in the carrier of the underlying abstract domain: an integer if `is_using_z`, the real `[value..value]` otherwise.
+   * It is used for the truth values 0 and 1 of reified constraints. */
   F create_constant(int value) {
     if (is_using_z) return F::make_z(value);
     return F::make_real(value, value);
-  }
-
-  int value_of_real_constant(F x) {
-    if (is_using_z) return value_of_constant(x);
-    return battery::get<0>(realconstants[x.lv().data()]);
   }
 
 private:
@@ -187,11 +340,11 @@ private:
   bool simplify_to_unary(F x, F y, Sig sig, F z) {
     /** Unary constraint of the form `1 <=> x <= 5`, `0 <=> x <= 5` or `1 <=> x == 5`   */
     if(is_constant_var(x) && (is_constant_var(y) || is_constant_var(z)) &&
-      (sig == ZLEQ || (sig == ZEQ && value_of_constant(x) == 1)))
+      (sig == ZLEQ || (sig == ZEQ && constant_equals(x, 1))))
     {
-      auto yv = is_constant_var(y) ? F::make_z(value_of_constant(y)) : y;
-      auto zv = is_constant_var(z) ? F::make_z(value_of_constant(z)) : z;
-      if(value_of_constant(x) == 0) {
+      auto yv = is_constant_var(y) ? constant_of(y) : y;
+      auto zv = is_constant_var(z) ? constant_of(z) : z;
+      if(constant_equals(x, 0)) {
         conjunction.push_back(F::make_binary(yv, ZGT, zv));
       }
     }
@@ -218,20 +371,20 @@ private:
     switch(f.sig()) {
       /** -x ~~> t = 0 - x */
       case ZNEG: {
-        F t = push_ternary(introduce_int_var(), ternarize(F::make_z(0)), ZSUB, x);
+        F t = push_ternary(introduce_arith_var(), ternarize(create_constant(0)), ZSUB, x);
         if(toplevel) {
-          return ternarize(F::make_binary(t, ZNEQ, F::make_z(0)), true);
+          return ternarize(F::make_binary(t, ZNEQ, create_constant(0)), true);
         }
         return t;
       }
       /** |x| ~~> t1 = 0 - x /\ t2 = max(x, t1) /\ t2 >= 0 */
       case ZABS: {
         F t1 = ternarize(F::make_unary(ZNEG, x));
-        F t2 = introduce_int_var();
+        F t2 = introduce_arith_var();
         compute(F::make_binary(t2, ZEQ, F::make_binary(x, ZMAX, t1)));
-        compute(F::make_binary(t2, ZGEQ, F::make_z(0)));
+        compute(F::make_binary(t2, ZGEQ, create_constant(0)));
         if(toplevel) {
-          return ternarize(F::make_binary(t2, ZNEQ, F::make_z(0)), true);
+          return ternarize(F::make_binary(t2, ZNEQ, create_constant(0)), true);
         }
         return t2;
       }
@@ -239,21 +392,21 @@ private:
       case NOT: {
         /** At toplevel, `not x` holds when `x = 0` (for a Boolean in {0,1} as for an integer, which is true when different from 0). */
         if(toplevel) {
-          compute(F::make_binary(x, ZEQ, F::make_z(0)));
+          compute(F::make_binary(x, ZEQ, create_constant(0)));
           return x;
         }
-        return ternarize(F::make_binary(x, ZEQ, F::make_z(0)));
+        return ternarize(F::make_binary(x, ZEQ, create_constant(0)));
       }
       /** In the ternary form, Booleans are integers in {0,1}, hence `bool2int(x)` is `x`. */
       case BOOL2INT: {
         /** At toplevel, `bool2int(x)` holds when `x = 1`. */
         if(toplevel) {
-          compute(F::make_binary(x, ZEQ, F::make_z(1)));
+          compute(F::make_binary(x, ZEQ, create_constant(1)));
         }
         return x;
       }
       /** int2bool(x) ~~> ternarize(x != 0) */
-      case INT2BOOL: return ternarize(F::make_binary(x, ZNEQ, F::make_z(0)), toplevel);
+      case INT2BOOL: return ternarize(F::make_binary(x, ZNEQ, create_constant(0)), toplevel);
       case MINIMIZE:
       case MAXIMIZE: {
         conjunction.push_back(F::make_unary(f.sig(), x));
@@ -267,31 +420,28 @@ private:
     }
   }
 
-  bool is_sort(const F& f, auto sort) {
+  /** `true` if the variable `f` has the sort `tag`. */
+  bool is_sort(const F& f, typename Sort<allocator_type>::Tag tag) {
     assert(f.is(F::LV));
     auto it = name2exists.find(f.lv());
     if(it != name2exists.end()) {
-      return battery::get<1>(existentials[it->second].exists()).is_bool();
+      return battery::get<1>(existentials[it->second].exists()).tag == tag;
     }
     else {
       auto var_opt = env.variable_of(f.lv());
       if(var_opt.has_value()) {
-        return var_opt->get().sort.is_bool();
+        return var_opt->get().sort.tag == tag;
       }
     }
     assert(false); // undeclared variable.
     return false;
   }
 
-  bool is_boolean(const F& f) { return is_sort(f, Sort<allocator_type>(Sort<allocator_type>::Bool)); }
-
-  bool is_int(const F& f) { return is_sort(f, Sort<allocator_type>(Sort<allocator_type>::Int)); }
-
-  bool is_real(const F& f) { return is_sort(f, Sort<allocator_type>(Sort<allocator_type>::Real))}
+  bool is_boolean(const F& f) { return is_sort(f, Sort<allocator_type>::Bool); }
 
   F booleanize(const F& t, Sig sig) {
     if(is_logical(sig) && !is_boolean(t)) {
-      return ternarize(F::make_binary(t, ZNEQ, F::make_z(0)));
+      return ternarize(F::make_binary(t, ZNEQ, create_constant(0)));
     }
     return t;
   }
@@ -345,16 +495,21 @@ private:
     if(!almost_ternary) {
     /** We don't need to create t0 for these formulas at toplevel. */
       if(toplevel && (f.sig() == ZNEQ || f.sig() == XOR || f.sig() == IMPLY || f.sig() == ZGT || f.sig() == ZLT)) {}
-      else if(is_using_z && is_logical(f.sig()) || is_predicate(f.sig())
-        || ((f.sig() == ZMIN || f.sig() == ZMAX) && is_boolean(t1) && is_boolean(t2)))
-      {
-        t0 = toplevel ? ternarize_constant(create_constant(1)) : introduce_bool_var();
-      } 
-      else if (is_using_z && !is_real(t1) && !is_real(t2)) {
-        t0 = toplevel ? ternarize_constant(create_constant(1)) : introduce_int_var();
+      else if(toplevel) {
+        t0 = ternarize_constant(create_constant(1));
       }
-      else { 
-        t0 = toplevel ? ternarize_constant(create_constant(1)) : introduce_real_var();
+      /** Over integers, the result of a logical connective or predicate is a Boolean, the result of a real operation is a real and the result of the other operations is an integer.
+       * Over floating-point numbers (`!is_using_z`), every temporary variable is a real. */
+      else if(is_using_z && (is_logical(f.sig()) || is_predicate(f.sig())
+        || ((f.sig() == ZMIN || f.sig() == ZMAX) && is_boolean(t1) && is_boolean(t2))))
+      {
+        t0 = introduce_bool_var();
+      }
+      else if(is_using_z && !is_r_arith(f.sig())) {
+        t0 = introduce_int_var();
+      }
+      else {
+        t0 = introduce_real_var();
       }
     }
     switch(f.sig()) {
@@ -368,7 +523,7 @@ private:
       case ZNEQ:
       case XOR: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(F::make_z(0)), t1, ZEQ, t2);
+          return push_ternary(ternarize_constant(create_constant(0)), t1, ZEQ, t2);
         }
         push_ternary(ternarize(F::make_unary(NOT, t0)), t1, ZEQ, t2);
         return t0;
@@ -380,7 +535,7 @@ private:
       // x > y ~~> !(x <= y)
       case ZGT: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(F::make_z(0)), t1, ZLEQ, t2);
+          return push_ternary(ternarize_constant(create_constant(0)), t1, ZLEQ, t2);
         }
         push_ternary(ternarize(F::make_unary(NOT, t0)), t1, ZLEQ, t2);
         return t0;
@@ -388,7 +543,7 @@ private:
       // x < y ~~> y > x ~~> !(y <= x)
       case ZLT: {
         if(toplevel) {
-          return push_ternary(ternarize_constant(F::make_z(0)), t2, ZLEQ, t1);
+          return push_ternary(ternarize_constant(create_constant(0)), t2, ZLEQ, t1);
         }
         push_ternary(ternarize(F::make_unary(NOT, t0)), t2, ZLEQ, t1);
         return t0;
@@ -443,11 +598,11 @@ private:
       if(toplevel) {
         /** A Boolean variable is in {0,1}, hence it holds when `f = 1`. */
         if(is_boolean(f)) {
-          compute(F::make_binary(f, ZEQ, F::make_z(1)));
+          compute(F::make_binary(f, ZEQ, create_constant(1)));
           return f;
         }
         /** An integer variable holds when it is different from 0. */
-        return ternarize(F::make_binary(f, ZNEQ, F::make_z(0)), true);
+        return ternarize(F::make_binary(f, ZNEQ, create_constant(0)), true);
       }
       return f;
     }
@@ -461,9 +616,10 @@ private:
       return f;
     }
     else if (f.is(F::R)) {
-      if (toplevel){
-        auto fitv = f.to_r();
-        return battery::get<0>(fitv) != 0.0 && battery::get<1>(fitv) != 0.0 ? create_constant(1) : create_constant(0);
+      if(toplevel) {
+        /** As for integers, a real constant is true when it is different from 0, which is certain only if 0 is not in its approximation. */
+        const auto& r = f.r();
+        return battery::get<0>(r) > 0.0 || battery::get<1>(r) < 0.0 ? F::make_true() : F::make_false();
       }
       return ternarize_constant(f);
     }
@@ -535,7 +691,7 @@ template <class F, class Env = VarEnv<battery::standard_allocator>>
 F ternarize(const F& f, const Env& env = Env(), const bool is_using_z = true, const std::vector<int>& constants = {}) {
   impl::Ternarizer<F, Env> ternarizer(env, is_using_z);
   for(int c : constants) {
-    ternarizer.ternarize_constant(F::make_z(c));
+    ternarizer.ternarize_constant(ternarizer.create_constant(c));
   }
   ternarizer.compute(f);
   return std::move(ternarizer).create();

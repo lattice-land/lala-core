@@ -39,7 +39,7 @@ else()
   FetchContent_Declare(
     lala_interval
     GIT_REPOSITORY "https://github.com/lattice-land/lala-interval.git"
-    GIT_TAG        rocq-fdiv-proofs
+    GIT_TAG        7a92e77b0445ceeb121506405c3bd65a380ef97e
   )
 endif()
 

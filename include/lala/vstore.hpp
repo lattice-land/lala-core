@@ -373,10 +373,9 @@ public:
   template<class U2, class Alloc2>
   CUDA void extract(VStore<U2, Alloc2>& ua) const {
     if((void*)&ua != (void*)this) {
-      using value_type = decltype(data[0].ub().value());
-      if constexpr(std::is_floating_point_v<value_type>) {
+      if constexpr(std::is_floating_point_v<typename universe_type::value_type>) {
         for(int i = 0; i < data.size(); ++i) {
-          ua.data[i] = battery::midpoint(data[i].lb().value(), data[i].ub().value());
+          ua.data[i] = battery::midpoint(data[i].lb().load(), data[i].ub().load());
         }
         ua.is_at_bot.meet_bot();
       }
