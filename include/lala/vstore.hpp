@@ -7,6 +7,7 @@
 #include "lala/ub.hpp"
 #include "abstract_deps.hpp"
 #include <optional>
+#include <type_traits>
 
 namespace lala {
 
@@ -368,12 +369,29 @@ public:
 
   /** Whenever `this` is different from `bot`, we extract its data into `ua`.
    * \pre `is_extractable()` must be `true`.
-   * For now, we suppose VStore is only used to store under-approximation, I'm not sure yet how we would interact with over-approximation. */
+   * For now, we suppose VStore is only used to store under-approximation, I'm not sure yet how we would interact with over-approximation.
+   * For floating-point intervals, each variable is extracted to a single finite point of its interval:
+   * the midpoint of a bounded interval, the finite bound of a half-bounded interval, and 0 if the interval is unbounded.
+   * This point is not necessarily a solution, its feasibility must be checked by the caller. */
   template<class U2, class Alloc2>
   CUDA void extract(VStore<U2, Alloc2>& ua) const {
     if((void*)&ua != (void*)this) {
-      ua.data = data;
-      ua.is_at_bot.meet_bot();
+      if constexpr(std::is_floating_point_v<typename universe_type::value_type>) {
+        using value_type = typename universe_type::value_type;
+        ua.data.resize(data.size());
+        for(int i = 0; i < data.size(); ++i) {
+          bool no_lb = data[i].lb().is_top(); // lb = -inf
+          bool no_ub = data[i].ub().is_top(); // ub = +inf
+          value_type lb = data[i].lb().load();
+          value_type ub = data[i].ub().load();
+          ua.data[i] = no_lb ? (no_ub ? value_type{0} : ub) : (no_ub ? lb : battery::midpoint(lb, ub));
+        }
+        ua.is_at_bot.meet_bot();
+      }
+      else {
+        ua.data = data;
+        ua.is_at_bot.meet_bot();
+      }
     }
   }
 

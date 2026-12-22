@@ -4,6 +4,7 @@
 #define LALA_CORE_SIMPLIFIER_HPP
 
 #include "logic/logic.hpp"
+#include "logic/ternarize.hpp"
 #include "lala/ub.hpp"
 #include "abstract_deps.hpp"
 #include "battery/dynamic_bitset.hpp"
@@ -183,6 +184,23 @@ public:
     }
   }
 
+  template <class Abs, class Env>
+  CUDA void print_interval(SymID vname, const Env& benv, const Abs& b) const {
+    assert(env.variable_of(vname).has_value());
+    const auto& local_var = env.variable_of(vname)->get();
+    assert(local_var.avar_of(store_aty).has_value());
+    int rep = equivalence_classes[local_var.avar_of(store_aty)->vid()];
+    const auto& rep_name = env.name_of(AVar{store_aty, rep});
+    auto benv_variable = benv.variable_of(rep_name);
+    if(benv_variable.has_value()) {
+      assert(benv_variable->get().avar_of(store_aty).has_value());
+      benv_variable->get().sort.print_interval(b.project(benv_variable->get().avar_of(store_aty)->vid()));
+    }
+    else {
+      local_var.sort.print_interval(constants[rep]);
+    }
+  }
+
 private:
   /** \return `true` if mask[i] was changed. */
   CUDA UB<bool> eliminate(battery::dynamic_bitset<memory_type, allocator_type>& mask, size_t i) {
@@ -298,17 +316,20 @@ public:
             /** x = x + z -> z = 0 and  x = y + x -> y = 0 */
             if(x == y || x == z) {
               int y2 = x == y ? z : y;
-              vstore[y2].meet(ZERO);
+              vstore.embed(y2, ZERO);
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             /** x = y + 0 -> x = y */
             else if(vstore[z] == ZERO) {
               replace_by_equivalence(x, y, i, stats.eliminated_constraints_by_as());
             }
-            /** x = y + y -> x = y * 2 */
+            /** x = y + y -> x = y * 2 (if the constant 2 is a variable of the store) */
             else if(y == z) {
-              Term mul = arena.make(sig::ZMUL, {Term::var(env.name_of(AVar{store_aty, y})), Term::var(SymID("__CONSTANT_2"))});
-              arena.children_mut(tnf[i])[1] = mul;
+              auto two = constant_var(2);
+              if(two.has_value()) {
+                Term mul = arena.make(sig::ZMUL, {Term::var(env.name_of(AVar{store_aty, y})), *two});
+                arena.children_mut(tnf[i])[1] = mul;
+              }
             }
             break;
           }
@@ -316,7 +337,7 @@ public:
             /** x = x * k -> x = 0 (if k != 1), true otherwise. */
             if(x == y && z_is_c) {
               if(vstore[z] != ONE) {
-                has_changed |= vstore[x].meet(ZERO);
+                has_changed |= vstore.embed(x, ZERO);
               }
               else { /* true */ }
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
@@ -324,12 +345,15 @@ public:
             /** k = y * y -> y \in [-n,n] (if n * n = k), false (otherwise).
              * This is an over-approximation, thus we cannot eliminate the constraint. */
             else if(x_is_c && y == z) {
-              auto n = battery::iroots_up(vstore[x].lb().load(), 2);
-              if(n * n == vstore[x].lb()) {
-                has_changed |= vstore[y].meet(universe_type(-n, n));
-              }
-              else {
-                vstore[y].meet_bot(); // false because k is not a perfect square.
+              // Over floating-point numbers, the store does not know that `y` is an integer: the constraint is kept as it is.
+              if constexpr(over_integers) {
+                auto n = battery::iroots_up(vstore[x].lb().load(), 2);
+                if(n * n == vstore[x].lb()) {
+                  has_changed |= vstore.embed(y, universe_type(-n, n));
+                }
+                else {
+                  vstore.meet_bot(); // false because k is not a perfect square.
+                }
               }
             }
             /** x = y * 1 */
@@ -338,7 +362,7 @@ public:
             }
             /** x = x * x */
             else if(x == y && y == z) {
-              vstore[x].meet(universe_type(0,1));
+              vstore.embed(x, universe_type(0,1));
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             break;
@@ -346,14 +370,14 @@ public:
           case sig::ZEDIV: {
             /** x = 1/x -> x \in {-1,1} (over-approximated so the constraint cannot not eliminated) */
             if(vstore[y] == ONE && x == z) {
-              has_changed |= vstore[x].meet(universe_type(-1,1));
+              has_changed |= vstore.embed(x, universe_type(-1,1));
             }
             else if(vstore[y] == ZERO && x == z) {
-              vstore[x].meet_bot();
+              vstore.meet_bot();
             }
             else if(x_is_c && y == z) {
               if(vstore[x] != ONE) {
-                vstore[y].meet_bot();
+                vstore.meet_bot();
               }
               // Cannot eliminate the constraint as we must take into account that y != 0.
             }
@@ -361,7 +385,7 @@ public:
               replace_by_equivalence(x, y, i, stats.eliminated_constraints_by_as());
             }
             else if(x == y && y == z) {
-              vstore[x].meet(ONE);
+              vstore.embed(x, ONE);
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             break;
@@ -369,17 +393,17 @@ public:
           case sig::ZEMOD: {
             /** x = x mod x -> x = 0 */
             if(x == y && y == z) {
-              vstore[x].meet(ZERO);
+              vstore.embed(x, ZERO);
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             /** x = x mod k -> x in [0, abs(k) - 1] */
             else if(x == y && z_is_c) {
-              vstore[x].meet(universe_type(0, std::abs(vstore[z].lb()) - 1));
+              vstore.embed(x, universe_type(0, std::abs(vstore[z].lb()) - 1));
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             /** x = k mod x is always false. */
             else if(x == z && y_is_c) {
-              vstore[x].meet_bot();
+              vstore.meet_bot();
             }
             /** 0 = x mod x is always true. */
             else if(y == z && vstore[x] == ZERO) {
@@ -395,7 +419,8 @@ public:
             }
             /** x = min(x, y) -> 1 = (x <= y)  */
             /** x = max(x, y) -> 1 = (y <= x)  */
-            else if(x == y || x == z) {
+            /** (if the constant 1 is a variable of the store) */
+            else if((x == y || x == z) && constant_var(1).has_value()) {
               int y2 = x == y ? z : y;
               int x2 = x;
               if(sig == sig::ZMAX) {
@@ -403,7 +428,7 @@ public:
               }
               Term leq = arena.make(sig::ZLEQ, {Term::var(env.name_of(AVar{store_aty, x2})), Term::var(env.name_of(AVar{store_aty, y2}))});
               auto cs = arena.children_mut(tnf[i]);
-              cs[0] = Term::var(SymID("__CONSTANT_1"));
+              cs[0] = *constant_var(1);
               cs[1] = leq;
             }
             break;
@@ -413,21 +438,21 @@ public:
             if(vstore[x] == ONE) {
               replace_by_equivalence(y, z, i, stats.eliminated_equality_constraints());
             }
-            /** x = (x = k) -> false (k = 0), x = 1 (k = 1) or x = 0 */
+            /** x = (x = k) -> false (k = 0), x in {0,1} (k = 1: both `0 = (0 = 1)` and `1 = (1 = 1)` hold) or x = 0 */
             else if(x == y && z_is_c) {
               if(vstore[z] == ZERO) {
-                vstore[x].meet_bot();
+                vstore.meet_bot();
               }
               else if(vstore[z] == ONE) {
-                vstore[x].meet(ONE);
+                vstore.embed(x, universe_type(0,1));
               }
               else {
-                vstore[x].meet(ZERO);
+                vstore.embed(x, ZERO);
               }
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             else if(y == z) {
-              vstore[x].meet(ONE);
+              vstore.embed(x, ONE);
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             break;
@@ -437,36 +462,38 @@ public:
             if(x == y && z_is_c) {
               int k = vstore[z].lb();
               if(k < 0) {
-                vstore[x].meet(ZERO);
+                vstore.embed(x, ZERO);
               }
               else if(k > 0) {
-                vstore[x].meet(ONE);
+                vstore.embed(x, ONE);
               }
               else { /** no solution with k == 0 */
-                vstore[x].meet_bot();
+                vstore.meet_bot();
               }
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
-            /** x = (k <= x) -> x = 0 (k > 1), x = 1 (k <= 1), true (k = 1). */
+            /** x = (k <= x) -> x = 0 (k > 1), x = 1 (k < 1), x in {0,1} (k = 1). */
             else if(x == z && y_is_c) {
               int k = vstore[y].lb();
               if(k > 1) {
-                vstore[x].meet(ZERO);
+                vstore.embed(x, ZERO);
               }
               else if(k < 1) {
-                vstore[x].meet(ONE);
+                vstore.embed(x, ONE);
               }
-              else { /** true whenever k = 1 */ }
+              else { /** true whenever k = 1, the truth value `x` is in {0,1} (a real temporary over floating-point numbers is not bounded otherwise). */
+                vstore.embed(x, universe_type(0,1));
+              }
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             else if(y == z) {
-              vstore[x].meet(ONE);
+              vstore.embed(x, ONE);
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
             break;
           }
-          default:
-            printf("Unsupported operator %s in TNF algebraic simplification.\n", string_of_sig(sig));
+          /** No rule for the other operators, in particular the real ones (e.g., `sig::RADD`, `sig::RLEQ`): the constraint is kept as it is. */
+          default: break;
         }
       }
     }
@@ -474,6 +501,19 @@ public:
   }
 
 private:
+  /** The rules on integer operators are valid in a store of floating-point numbers, except those computing on the values of the store as integers. */
+  static constexpr bool over_integers = !std::is_floating_point_v<typename universe_type::value_type>;
+
+  /** The variable of the constant `k` in the store, named as by `ternarize`: `__CONSTANT_<k>` in a store of integers, `__CONSTANT_R_*` in a store of floating-point numbers.
+   * `{}` if there is no such variable (it is created by `ternarize` when `k` is used, or when it is given in its `constants`). */
+  std::optional<Term> constant_var(int k) const {
+    std::string name = over_integers ? int_constant_name(k) : real_constant_name(battery::make_tuple(double(k), double(k)));
+    if(env.contains(name.c_str())) {
+      return Term::var(SymID(name));
+    }
+    return {};
+  }
+
   /** Find operation in union-find algorithm.
    * An additional invariant is that:
    *   forall x. store[x] >= store[find(x)]
@@ -560,19 +600,39 @@ public:
   }
 
 private:
-  /** The logical constraint describing the domain `u` of the variable `x`. */
+  /** The logical constraint describing the domain `u` of the variable `x`.
+   * A real variable keeps the exact bounds of `u` (`x ≥. lb ∧ x ≤. ub`, or `x =. [lb..lb]` if `u` is a single value).
+   * An integer or Boolean variable has integer bounds, also in a store over floating-point numbers. */
   template <class Alloc2, class U>
   Term domain_of(FormulaArena<Alloc2>& arena, AVar x, const U& u) const {
     if(u.is_bot()) { return Term::boolean(false); }
     if(u.is_top()) { return Term::boolean(true); }
     Term var = Term::var(env.name_of(x));
+    if constexpr(!over_integers) {
+      if(env[x].sort.is_real()) {
+        double lb = u.lb().load();
+        double ub = u.ub().load();
+        if(u.lb().is_top()) {
+          return arena.make(sig::RLEQ, {var, arena.make_real(ub, ub)});
+        }
+        else if(u.ub().is_top()) {
+          return arena.make(sig::RGEQ, {var, arena.make_real(lb, lb)});
+        }
+        else if(lb == ub) {
+          return arena.make(sig::REQ, {var, arena.make_real(lb, ub)});
+        }
+        return arena.make(sig::AND, {
+          arena.make(sig::RGEQ, {var, arena.make_real(lb, lb)}),
+          arena.make(sig::RLEQ, {var, arena.make_real(ub, ub)})});
+      }
+    }
     if(u.lb().is_top()) {
-      return arena.make(sig::ZLEQ, {var, arena.make_int(u.ub().load())});
+      return arena.make(sig::ZLEQ, {var, arena.make_int(static_cast<logic_int>(u.ub().load()))});
     }
     else if(u.ub().is_top()) {
-      return arena.make(sig::ZGEQ, {var, arena.make_int(u.lb().load())});
+      return arena.make(sig::ZGEQ, {var, arena.make_int(static_cast<logic_int>(u.lb().load()))});
     }
-    Term set = arena.make_set({arena.make_int(u.lb().load()), arena.make_int(u.ub().load())});
+    Term set = arena.make_set({arena.make_int(static_cast<logic_int>(u.lb().load())), arena.make_int(static_cast<logic_int>(u.ub().load()))});
     return arena.make(sig::IN, {var, set});
   }
 
@@ -587,7 +647,12 @@ private:
       term = Term::var(env.name_of(x));
     }
     if(eliminated_variables.test(x.vid())) {
-      logic_int k = (*sub)[x.vid()].lb().load();
+      if constexpr(!over_integers) {
+        if(env[x].sort.is_real()) {
+          return arena.make_real((*sub)[x.vid()].lb().load(), (*sub)[x.vid()].ub().load());
+        }
+      }
+      logic_int k = static_cast<logic_int>((*sub)[x.vid()].lb().load());
       if(env[x].sort.is_bool()) {
         return Term::boolean(k != 0);
       }

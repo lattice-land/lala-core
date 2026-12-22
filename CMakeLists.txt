@@ -34,12 +34,13 @@ else()
   FetchContent_Declare(
     cuda_battery
     GIT_REPOSITORY "https://github.com/lattice-land/cuda-battery.git"
-    GIT_TAG        v1.5.9
+    # `battery::span` is not in v1.5.9; later commits use `std::saturating_add` (C++26), which GCC 15 does not provide yet.
+    GIT_TAG        58e2f0080126a04aae4efacb675cf130d016b4d9
   )
   FetchContent_Declare(
     lala_interval
     GIT_REPOSITORY "https://github.com/lattice-land/lala-interval.git"
-    GIT_TAG        rocq-fdiv-proofs
+    GIT_TAG        7a92e77b0445ceeb121506405c3bd65a380ef97e
   )
 endif()
 

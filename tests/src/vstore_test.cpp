@@ -2,6 +2,8 @@
 
 #include "lala/vstore.hpp"
 #include "lala/zinterval.hpp"
+#include "lala/finterval.hpp"
+#include <cmath>
 #include "abstract_testing.hpp"
 
 using zlb = LB<int>;
@@ -88,6 +90,36 @@ TEST(VStoreTest, Extract) {
   for(int i = 0; i < 2; ++i) {
     EXPECT_EQ(copy[i], vstore[i]);
   }
+}
+
+using FItv = FInterval<double>;
+using FStore = VStore<FItv, standard_allocator>;
+
+/** Over floating-point numbers, each variable is extracted as a point of its interval. */
+TEST(VStoreTest, ExtractFloat) {
+  FStore vstore = make_store<FStore, FItv>({
+    FItv(1.0, 3.0), FItv(-2.0, -2.0), FItv(-INFINITY, INFINITY), FItv(5.0, INFINITY), FItv(-INFINITY, -1.5),
+    FItv(-1.7976931348623157e308, 1.7976931348623157e308)});
+  EXPECT_TRUE(vstore.is_extractable());
+  FStore point(vstore);
+  vstore.extract(point);
+  EXPECT_FALSE(point.is_bot());
+  EXPECT_EQ(point[0], FItv(2.0));  // midpoint
+  EXPECT_EQ(point[1], FItv(-2.0)); // singleton
+  EXPECT_EQ(point[2], FItv(0.0));  // unbounded: 0 instead of NaN
+  EXPECT_EQ(point[3], FItv(5.0));  // [lb..inf]: lb instead of inf
+  EXPECT_EQ(point[4], FItv(-1.5)); // [-inf..ub]: ub instead of -inf
+  EXPECT_EQ(point[5], FItv(0.0));  // midpoint of the largest finite bounds without overflow
+}
+
+/** As in the integer case, the target store gets the number of variables of the source store. */
+TEST(VStoreTest, ExtractFloatResizes) {
+  FStore vstore = make_store<FStore, FItv>({FItv(1.0, 3.0), FItv(4.0, 4.0)});
+  FStore empty;
+  vstore.extract(empty);
+  EXPECT_EQ(empty.vars(), 2);
+  EXPECT_EQ(empty[0], FItv(2.0));
+  EXPECT_EQ(empty[1], FItv(4.0));
 }
 
 TEST(VStoreTest, CopyAndAllocator) {

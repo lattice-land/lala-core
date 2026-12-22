@@ -4,23 +4,191 @@
 #include "ast.hpp"
 #include "env.hpp"
 #include "algorithm.hpp"
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
 
 namespace lala {
 
-/** The constants of the ternary form are named variables `__CONSTANT_<k>` (`__CONSTANT_m<k>` for `-k`).
+/** The constants of the ternary form are named variables:
+ * - `__CONSTANT_<k>` for an integer `k` (`__CONSTANT_m<k>` for `-k`).
+ * - `__CONSTANT_R_<readable>_<lb bits>_<ub bits>` for a real number approximated by the interval `[lb..ub]`, e.g. `__CONSTANT_R_2.5_4004000000000000_4004000000000000`.
+ *   `<readable>` is only meant for humans, `m` stands for a minus sign and the exponent has no `+` (e.g. `m3.75`, `1em09`):
+ *     - When `[lb..ub]` is the tightest approximation of a real number `r` (`lb = ub = r`, or `lb < r < ub` are two consecutive doubles), it is the shortest decimal number in `[lb..ub]`, which is `r` itself when `r` is a decimal literal with at most 15 significant digits.
+ *       For instance, the literal `0.1` is approximated by `[0.09999999999999999167..0.10000000000000000555]` and is named `__CONSTANT_R_0.1_3fb9999999999999_3fb999999999999a`.
+ *     - Otherwise, it is `<lb>_<ub>` where each bound is written with the shortest decimal representation that reads back to it (e.g. `m1_2` for `[-1..2]`).
+ *   `<lb bits>` and `<ub bits>` are the IEEE 754 bit patterns of the doubles in 16 hexadecimal digits each: they make the name exact (two different intervals never share a name) and the value is recovered from them alone.
  * The temporary variables are anonymous (see `SymID::fresh`). A variable is immediate: no arena is needed. */
+inline const std::string constant_prefix = "__CONSTANT_";
+inline const std::string real_constant_prefix = "__CONSTANT_R_";
+
 inline bool is_constant_var(Term x) {
   if(x.is_var() && x.var().is_named()) {
-    return x.var().str().starts_with("__CONSTANT_");
+    return x.var().str().starts_with(constant_prefix);
   }
   return false;
 }
 
+inline bool is_real_constant_var(Term x) {
+  return is_constant_var(x) && x.var().str().starts_with(real_constant_prefix);
+}
+
+inline bool is_int_constant_var(Term x) {
+  return is_constant_var(x) && !is_real_constant_var(x);
+}
+
+inline std::string int_constant_name(logic_int v) {
+  return constant_prefix + (v < 0 ? "m" : "") + std::to_string(v < 0 ? -v : v);
+}
+
+namespace impl::real_names {
+  /** Number of characters of `<lb bits>_<ub bits>` at the end of a real constant name. */
+  inline constexpr size_t bits_length = 16 + 1 + 16;
+
+  /** Shortest decimal representation of `d` that reads back to `d`, with `m` instead of the minus signs (`-3.75` is `m3.75`, `1e-09` is `1em09`) and without `+`. */
+  inline std::string readable_double(double d) {
+    char buf[64];
+    auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), d);
+    assert(ec == std::errc());
+    std::string res;
+    for(char* c = buf; c != end; ++c) {
+      if(*c == '-') { res += 'm'; }
+      else if(*c != '+') { res += *c; }
+    }
+    return res;
+  }
+
+  /** The positive decimal number `d1.d2...dn * 10^exp` where `digits = d1d2...dn`, `d1 != 0` and `dn != 0` (unless the number is `d1`). */
+  struct Decimal {
+    std::string digits;
+    int exp;
+  };
+
+  /** The exact value of the positive and finite double `d` (every double is a decimal number with at most 767 significant digits). */
+  inline Decimal exact_decimal(double d) {
+    assert(d > 0 && std::isfinite(d));
+    char buf[800];
+    auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), d, std::chars_format::scientific, 780);
+    assert(ec == std::errc());
+    std::string s(buf, end); // "d.ddd...e[+-]xx"
+    size_t e = s.find('e');
+    Decimal res{s.substr(0, 1) + s.substr(2, e - 2), std::stoi(s.substr(e + 1))};
+    while(res.digits.size() > 1 && res.digits.back() == '0') { res.digits.pop_back(); }
+    return res;
+  }
+
+  /** The smallest decimal number with at most `p` significant digits which is greater than or equal to `x`. */
+  inline Decimal round_up(const Decimal& x, size_t p) {
+    if(x.digits.size() <= p) { return x; }
+    Decimal res{x.digits.substr(0, p), x.exp};
+    // The discarded digits are not all zeros (`x.digits` has no trailing zero), so we add one unit in the last kept place.
+    int i = static_cast<int>(p) - 1;
+    while(i >= 0 && res.digits[i] == '9') { res.digits[i--] = '0'; }
+    if(i < 0) { // 99...9 + 1 = 100...0
+      res.digits = "1";
+      res.exp++;
+    }
+    else {
+      res.digits[i]++;
+    }
+    while(res.digits.size() > 1 && res.digits.back() == '0') { res.digits.pop_back(); }
+    return res;
+  }
+
+  inline bool leq(const Decimal& a, const Decimal& b) {
+    if(a.exp != b.exp) { return a.exp < b.exp; }
+    for(size_t i = 0; i < std::max(a.digits.size(), b.digits.size()); ++i) {
+      char da = i < a.digits.size() ? a.digits[i] : '0';
+      char db = i < b.digits.size() ? b.digits[i] : '0';
+      if(da != db) { return da < db; }
+    }
+    return true;
+  }
+
+  /** The decimal number with the fewest significant digits in `[lb..ub]`, and the smallest one among those (`0 < lb <= ub`, both finite).
+   * For each number of significant digits `p`, the smallest decimal with `p` digits greater than or equal to `lb` is the only candidate. */
+  inline Decimal shortest_decimal_in(double lb, double ub) {
+    Decimal l = exact_decimal(lb);
+    Decimal u = exact_decimal(ub);
+    for(size_t p = 1; ; ++p) {
+      Decimal c = round_up(l, p);
+      if(leq(c, u)) { return c; } // terminates at the latest when `p = l.digits.size()`, then `c = l`.
+    }
+  }
+
+  /** Fixed notation for exponents in [-4, 15], scientific notation otherwise (`1em09`, `6.02214076e23`). */
+  inline std::string to_string(const Decimal& x) {
+    const std::string& d = x.digits;
+    if(x.exp >= 0 && x.exp <= 15) {
+      size_t int_digits = x.exp + 1;
+      if(d.size() <= int_digits) { return d + std::string(int_digits - d.size(), '0'); }
+      return d.substr(0, int_digits) + "." + d.substr(int_digits);
+    }
+    if(x.exp < 0 && x.exp >= -4) {
+      return "0." + std::string(-x.exp - 1, '0') + d;
+    }
+    char e[8];
+    snprintf(e, sizeof(e), "%02d", std::abs(x.exp));
+    return d.substr(0, 1) + (d.size() > 1 ? "." + d.substr(1) : "") + "e" + (x.exp < 0 ? "m" : "") + e;
+  }
+
+  /** The readable part of the name of the real constant `[lb..ub]` (see `real_constant_name`). */
+  inline std::string readable_real(double lb, double ub) {
+    bool tightest = std::isfinite(lb) && std::isfinite(ub) && (lb == ub || std::nextafter(lb, INFINITY) == ub);
+    if(!tightest) {
+      return lb == ub ? readable_double(lb) : readable_double(lb) + "_" + readable_double(ub);
+    }
+    if(lb <= 0 && 0 <= ub) { return "0"; }
+    if(ub < 0) { return "m" + to_string(shortest_decimal_in(-ub, -lb)); }
+    return to_string(shortest_decimal_in(lb, ub));
+  }
+}
+
+/** The name of the variable `__CONSTANT_R_*` equal to the real number approximated by `r` (see `constant_prefix`). */
+inline std::string real_constant_name(const logic_real& r) {
+  double lb = battery::get<0>(r);
+  double ub = battery::get<1>(r);
+  uint64_t lb_bits = std::bit_cast<uint64_t>(lb);
+  uint64_t ub_bits = std::bit_cast<uint64_t>(ub);
+  std::string readable = impl::real_names::readable_real(lb, ub);
+  char bits[impl::real_names::bits_length + 1];
+  snprintf(bits, sizeof(bits), "%016llx_%016llx",
+    static_cast<unsigned long long>(lb_bits), static_cast<unsigned long long>(ub_bits));
+  return real_constant_prefix + readable + "_" + bits;
+}
+
+/** The value of an integer constant `__CONSTANT_<k>`. */
 inline int value_of_constant(Term x) {
-  assert(is_constant_var(x));
-  std::string varname = x.var().str().substr(11);
+  assert(is_int_constant_var(x));
+  std::string varname = x.var().str().substr(constant_prefix.size());
   varname[0] = varname[0] == 'm' ? '-' : varname[0];
   return std::stoi(varname);
+}
+
+/** The value of a real constant `__CONSTANT_R_*`, read from the bit patterns at the end of its name (the readable part is ignored). */
+inline logic_real value_of_real_constant(Term x) {
+  assert(is_real_constant_var(x));
+  const std::string& name = x.var().str();
+  assert(name.size() > real_constant_prefix.size() + impl::real_names::bits_length);
+  std::string bits = name.substr(name.size() - impl::real_names::bits_length);
+  double lb = std::bit_cast<double>(static_cast<uint64_t>(std::stoull(bits.substr(0, 16), nullptr, 16)));
+  double ub = std::bit_cast<double>(static_cast<uint64_t>(std::stoull(bits.substr(17), nullptr, 16)));
+  return battery::make_tuple(lb, ub);
+}
+
+/** `true` if the constant variable `x` is exactly `v`: the integer `v`, or the real interval `[v..v]`. */
+inline bool constant_equals(Term x, int v) {
+  if(is_int_constant_var(x)) {
+    return value_of_constant(x) == v;
+  }
+  if(is_real_constant_var(x)) {
+    auto r = value_of_real_constant(x);
+    return battery::get<0>(r) == v && battery::get<1>(r) == v;
+  }
+  return false;
 }
 
 /** `x = (y <op> z)` (or `x <=> (y <op> z)`) where `x`, `y` and `z` are variables. */
@@ -38,8 +206,14 @@ namespace impl {
   }
 
   inline bool is_ternary_op(SymID sig) {
-    return sig == sig::ZMAX || sig == sig::ZMIN || sig == sig::ZEQ || sig == sig::ZLEQ
+    return sig == sig::ZMAX || sig == sig::ZMIN || sig == sig::ZEQ || sig == sig::ZLEQ || sig == sig::REQ || sig == sig::RLEQ
       || (is_builtin(sig) && !is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig) && !is_conversion(sig));
+  }
+
+  /** `<=`, `>=`, `<` or `>`, over integers or real numbers. */
+  inline bool is_order(SymID sig) {
+    return sig == sig::ZLEQ || sig == sig::ZGEQ || sig == sig::ZLT || sig == sig::ZGT
+        || sig == sig::RLEQ || sig == sig::RGEQ || sig == sig::RLT || sig == sig::RGT;
   }
 }
 
@@ -82,6 +256,8 @@ public:
 private:
   arena_type& arena;
   const Env& env;
+  /** `true` if the ternary form is for a store of integers, `false` for a store of floating-point numbers (see `ternarize`). */
+  bool is_using_z;
   battery::vector<Term, Alloc> conjunction;
   battery::vector<Term, Alloc> existentials;
   /** `exists_pos[s]` is the position in `existentials` of the variable whose symbol has the identifier `s`, or -1. */
@@ -115,41 +291,86 @@ private:
   /** Temporary variables are anonymous: they take no space in the `SymbolTable`. */
   Term introduce_int_var() { return introduce_var(SymID::fresh(), Sort<Alloc>(Sort<Alloc>::Int)); }
   Term introduce_bool_var() { return introduce_var(SymID::fresh(), Sort<Alloc>(Sort<Alloc>::Bool)); }
+  Term introduce_real_var() { return introduce_var(SymID::fresh(), Sort<Alloc>(Sort<Alloc>::Real)); }
+
+  /** The temporary variable holding the result of the arithmetic symbol `s`: a real for a real symbol (e.g., `sig::RADD`).
+   * Otherwise, an integer over a store of integers, and a real over a store of floating-point numbers. */
+  Term introduce_arith_var(SymID s) {
+    return is_r_arith(s) || !is_using_z ? introduce_real_var() : introduce_int_var();
+  }
+
+  /** The temporary variable holding the truth value of a predicate or a connective: a Boolean over a store of integers, a real (in {0,1}) over a store of floating-point numbers. */
+  Term introduce_truth_var() {
+    return is_using_z ? introduce_bool_var() : introduce_real_var();
+  }
+
+  /** The number `v` in the carrier of the store: the integer `v`, or the real `[v..v]` over floating-point numbers.
+   * It is used for the truth values `0` and `1`, and for the comparisons with `0` introduced by the ternarization. */
+  Term literal(int v) {
+    return is_using_z ? arena.make_int(v) : arena.make_real(v, v);
+  }
+
+  bool is_number(Term term) const {
+    return arena.is_int(term) || arena.is_real(term);
+  }
+
+  /** The number named by the constant variable `x`. */
+  Term constant_of(Term x) {
+    if(is_real_constant_var(x)) {
+      auto [lb, ub] = value_of_real_constant(x);
+      return arena.make_real(lb, ub);
+    }
+    return arena.make_int(value_of_constant(x));
+  }
 
 public:
   /** The environment is helpful to recover the sort of the free variables. */
-  Ternarizer(arena_type& arena, const Env& env): arena(arena), env(env), conjunction(arena.get_allocator()), existentials(arena.get_allocator()) {}
+  Ternarizer(arena_type& arena, const Env& env, bool is_using_z = true):
+    arena(arena), env(env), is_using_z(is_using_z), conjunction(arena.get_allocator()), existentials(arena.get_allocator()) {}
 
-  /** The variable `__CONSTANT_<k>`, which is equal to `term`, an integer or Boolean constant.
+  /** The variable `__CONSTANT_<k>` (`__CONSTANT_R_*` for a real), which is equal to `term`, an integer, Boolean or real constant.
    * If this variable already exists, it is returned. */
   Term ternarize_constant(Term term) {
-    logic_int index = arena.to_z(term);
-    std::string name = "__CONSTANT_" + (index < 0 ? std::string("m") : std::string("")) + std::to_string(abs(index));
-    SymID var_name(name);
+    bool real = arena.is_real(term);
+    SymID var_name(real ? real_constant_name(arena.real(term)) : int_constant_name(arena.to_z(term)));
     if(exists_pos_of(var_name).has_value() || env.contains(var_name)) {
       return Term::var(var_name);
     }
     auto sort = arena.sort(term);
     Term var = introduce_var(var_name, *sort);
-    conjunction.push_back(mk(sig::ZEQ, {var, term}));
+    conjunction.push_back(mk(real ? sig::REQ : sig::ZEQ, {var, term}));
     return var;
   }
 
 private:
-  /** Push a unary constraint if the ternary constraint `x = y <s> z` can be simplified,
-   * i.e., `1 <=> y <= z`, `0 <=> y <= z` or `1 <=> y == z` where `y` or `z` is a constant. */
+  /** Push the unary constraint `x <s> k` where one of `y`, `z` is the variable `x` and the other is the number `k`: the variable is written first. */
+  void push_bound(Term y, SymID s, Term z) {
+    if(is_number(y)) {
+      conjunction.push_back(mk(converse_comparison(s), {z, y}));
+    }
+    else {
+      conjunction.push_back(mk(s, {y, z}));
+    }
+  }
+
+  /** Push a unary constraint instead of the ternary constraint `x = y <s> z` when `x` and exactly one of `y`, `z` are constants:
+   * `1 = (y <= k)` is `y <= k`, `0 = (y <= k)` is `y > k` and `1 = (y = k)` is `y = k` (and similarly over real numbers with `<=.` and `=.`).
+   * The constant `k` is replaced by its value, an interval for a real number: the interpretation of the unary constraint can over-approximate it.
+   * `0 = (y = k)` is not simplified since `!=` is not a bound. */
   bool simplify_to_unary(Term x, Term y, SymID s, Term z) {
-    if(is_constant_var(x) && (is_constant_var(y) || is_constant_var(z)) &&
-      (s == sig::ZLEQ || (s == sig::ZEQ && value_of_constant(x) == 1)))
-    {
-      Term yv = is_constant_var(y) ? arena.make_int(value_of_constant(y)) : y;
-      Term zv = is_constant_var(z) ? arena.make_int(value_of_constant(z)) : z;
-      if(value_of_constant(x) == 0) {
-        conjunction.push_back(mk(sig::ZGT, {yv, zv}));
-      }
-      else {
-        conjunction.push_back(mk(s, {yv, zv}));
-      }
+    if(!is_constant_var(x) || is_constant_var(y) == is_constant_var(z)) {
+      return false;
+    }
+    bool leq = s == sig::ZLEQ || s == sig::RLEQ;
+    bool eq = s == sig::ZEQ || s == sig::REQ;
+    Term yv = is_constant_var(y) ? constant_of(y) : y;
+    Term zv = is_constant_var(z) ? constant_of(z) : z;
+    if((leq || eq) && constant_equals(x, 1)) {
+      push_bound(yv, s, zv);
+      return true;
+    }
+    if(leq && constant_equals(x, 0)) {
+      push_bound(yv, s == sig::ZLEQ ? sig::ZGT : sig::RGT, zv);
       return true;
     }
     return false;
@@ -161,12 +382,22 @@ private:
       return x;
     }
     // x = y - z ~~> y = x + z
-    if(s == sig::ZSUB) {
-      conjunction.push_back(mk(sig::ZEQ, {y, mk(sig::ZADD, {x, z})}));
+    if(s == sig::ZSUB || s == sig::RSUB) {
+      conjunction.push_back(mk(sig::ZEQ, {y, mk(s == sig::ZSUB ? sig::ZADD : sig::RADD, {x, z})}));
       return x;
     }
     conjunction.push_back(mk(sig::ZEQ, {x, mk(s, {y, z})}));
     return x;
+  }
+
+  /** Push the ternary form of `t0 <=> not (y <s> z)`: `0 = (y <s> z)` at toplevel, otherwise `(not t0) = (y <s> z)`.
+   * Over floating-point numbers, the propagation of `0 = (y <= z)` is `y >= z` (the bound is closed), and `0 = (y = z)` does not prune. */
+  Term push_negated(Term t0, Term y, SymID s, Term z, bool toplevel) {
+    if(toplevel) {
+      return push_ternary(ternarize_constant(literal(0)), y, s, z);
+    }
+    push_ternary(ternarize(mk(sig::NOT, {t0})), y, s, z);
+    return t0;
   }
 
   Term ternarize_unary(Term term, bool toplevel = false) {
@@ -174,28 +405,38 @@ private:
     SymID s = arena.op(term);
     switch(s) {
       // -x ~~> t = 0 - x
-      case sig::ZNEG: return push_ternary(introduce_int_var(), ternarize(arena.make_int(0)), sig::ZSUB, x);
+      case sig::ZNEG: return push_ternary(introduce_arith_var(s), ternarize(literal(0)), sig::ZSUB, x);
+      case sig::RNEG: return push_ternary(introduce_real_var(), ternarize(arena.make_real(0.0, 0.0)), sig::RSUB, x);
       // |x| ~~> t1 = 0 - x /\ t2 = max(x, t1) /\ t2 >= 0
       case sig::ZABS: {
         Term t1 = ternarize(mk(sig::ZNEG, {x}));
-        Term t2 = introduce_int_var();
+        Term t2 = introduce_arith_var(s);
         compute(mk(sig::ZEQ, {t2, mk(sig::ZMAX, {x, t1})}));
         compute(mk(sig::ZGEQ, {t2, arena.make_int(0)}));
+        return t2;
+      }
+      case sig::RABS: {
+        Term t1 = ternarize(mk(sig::RNEG, {x}));
+        Term t2 = introduce_real_var();
+        compute(mk(sig::ZEQ, {t2, mk(sig::RMAX, {x, t1})}));
+        compute(mk(sig::RGEQ, {t2, arena.make_real(0.0, 0.0)}));
         return t2;
       }
       // not x ~~> ternarize(x = 0) ~~> t = (x = 0)
       case sig::NOT: {
         // At toplevel, `not x` holds when `x = 0` (a Boolean is in {0,1}).
         if(toplevel) {
-          compute(mk(sig::ZEQ, {x, arena.make_int(0)}));
+          compute(mk(sig::ZEQ, {x, literal(0)}));
           return x;
         }
-        return ternarize(mk(sig::ZEQ, {x, arena.make_int(0)}));
+        return ternarize(mk(sig::ZEQ, {x, literal(0)}));
       }
       // In the ternary form, Booleans are integers in {0,1}, hence `bool2int(x)` is `x`.
       case sig::BOOL2INT: return x;
+      // The integers are real numbers, hence `int2real(x)` is `x`.
+      case sig::INT2REAL: return x;
       // int2bool(x) ~~> ternarize(x != 0)
-      case sig::INT2BOOL: return ternarize(mk(sig::ZNEQ, {x, arena.make_int(0)}), toplevel);
+      case sig::INT2BOOL: return ternarize(mk(sig::ZNEQ, {x, literal(0)}), toplevel);
       case sig::MINIMIZE:
       case sig::MAXIMIZE: {
         conjunction.push_back(mk(s, {x}));
@@ -223,6 +464,11 @@ private:
     return false;
   }
 
+  /** A function application which is the right side of `x = (y <op> z)` once ternarized: binary, or n-ary with an associative symbol (split in two halves as in `ternarize_nary`). */
+  bool is_application(Term term) const {
+    return arena.is_binary(term) || (arena.is_builtin(term) && arena.arity(term) > 2 && is_associative(arena.op(term)));
+  }
+
   Term ternarize_binary(Term term, bool toplevel) {
     if(arena.op(term) == sig::IN && arena.child(term, 0).is_var() && arena.is_set(arena.child(term, 1))) {
       if(toplevel) {
@@ -239,44 +485,64 @@ private:
         return ternarize(decompose_in_constraint(arena, term), toplevel);
       }
     }
+    // At toplevel, the order `u <s> k` between a term `u` and a number `k` is a bound on the variable `t` of `u`, e.g. `x + y <= 5` is `t = x + y /\ t <= 5`.
+    // We push it before creating the constants `k` and `1` of the ternary form `1 = (t <= k)`, which would not be used.
+    if(toplevel && is_order(arena.op(term)) && is_number(arena.child(term, 0)) != is_number(arena.child(term, 1))) {
+      int k = is_number(arena.child(term, 0)) ? 0 : 1;
+      Term t = ternarize(arena.child(term, 1 - k));
+      if(t.is_var() && !is_constant_var(t)) {
+        push_bound(k == 1 ? t : arena.child(term, 0), arena.op(term), k == 1 ? arena.child(term, 1) : t);
+        return t;
+      }
+      // Otherwise (`t` is a constant), we keep the ternary form below, with `u` replaced by `t` to not ternarize it twice.
+      term = k == 1 ? mk(arena.op(term), {t, arena.child(term, 1)}) : mk(arena.op(term), {arena.child(term, 0), t});
+    }
     Term t0;
     Term t1;
     Term t2;
     bool almost_ternary = false;
     // We first handle "almost ternarized" constraints.
-    // If the symbol is already an equality with a variable on one side, we only need to ternarize the other half: `t0` is this variable.
+    // If the symbol is already an equality with a variable (or a constant) on one side and a function application on the other side, we only need to ternarize the application: `t0` is this variable.
+    // The equality can be over integers (`sig::ZEQ`), Booleans (`sig::EQUIV`) or real numbers (`sig::REQ`): in the ternary form, `x = (y <op> z)` is always written with `sig::ZEQ`, its meaning being given by `<op>`.
     // This is only valid at toplevel: below, the equality is reified (`t = (x = y op z)`), as any other predicate.
-    if(toplevel &&
-       ((((arena.child(term, 0).is_var() || arena.is_constant(arena.child(term, 0))) && arena.is_binary(arena.child(term, 1)))
-     ||((arena.child(term, 1).is_var() || arena.is_constant(arena.child(term, 1))) && arena.is_binary(arena.child(term, 0))))
-     && (arena.op(term) == sig::EQUIV || arena.op(term) == sig::ZEQ)))
-    {
-      int left = arena.is_binary(arena.child(term, 0));
-      int right = arena.is_binary(arena.child(term, 1));
-      // A membership (`sig::IN`) on the right side is decomposed, and ternarized again.
-      if(arena.op(arena.child(term, right)) == sig::IN) {
-        return ternarize(mk(arena.op(term), {arena.child(term, left), decompose_in_constraint(arena, arena.child(term, right))}), toplevel);
+    SymID eq = arena.op(term);
+    if(toplevel && (eq == sig::EQUIV || eq == sig::ZEQ || eq == sig::REQ)) {
+      auto is_atom = [&](Term g) { return g.is_var() || arena.is_constant(g); };
+      Term l = arena.child(term, 0);
+      Term r = arena.child(term, 1);
+      if((is_atom(l) && is_application(r)) || (is_atom(r) && is_application(l))) {
+        int app = is_application(r) ? 1 : 0;
+        Term application = arena.child(term, app);
+        // A membership (`sig::IN`) on the right side is decomposed, and ternarized again.
+        if(arena.op(application) == sig::IN) {
+          return ternarize(mk(eq, {arena.child(term, 1 - app), decompose_in_constraint(arena, application)}), toplevel);
+        }
+        t0 = ternarize(arena.child(term, 1 - app));
+        if(!arena.is_binary(application)) {
+          auto [tl, tr] = binarize_middle(application);
+          application = mk(arena.op(application), {tl, tr});
+        }
+        term = application;
+        toplevel = false;
+        almost_ternary = true;
       }
-      t0 = ternarize(arena.child(term, left));
-      term = arena.child(term, right);
-      toplevel = false;
-      almost_ternary = true;
     }
     SymID s = arena.op(term);
     t1 = ternarize(arena.child(term, 0));
     t2 = ternarize(arena.child(term, 1));
     // We introduce a new temporary variable `t0`.
-    // Its sort is decided by the result of the operator, and whether we are at toplevel or not.
+    // Its sort is decided by the result of the operator, the store (`is_using_z`), and whether we are at toplevel or not.
     if(!almost_ternary) {
       // We don't need to create t0 for these formulas at toplevel.
-      if(toplevel && (s == sig::ZNEQ || s == sig::XOR || s == sig::IMPLY || s == sig::ZGT || s == sig::ZLT)) {}
+      if(toplevel && (s == sig::ZNEQ || s == sig::RNEQ || s == sig::XOR || s == sig::IMPLY
+        || s == sig::ZGT || s == sig::RGT || s == sig::ZLT || s == sig::RLT)) {}
       else if(is_logical(s) || is_predicate(s)
         || ((s == sig::ZMIN || s == sig::ZMAX) && is_boolean(t1) && is_boolean(t2)))
       {
-        t0 = toplevel ? ternarize_constant(arena.make_int(1)) : introduce_bool_var();
+        t0 = toplevel ? ternarize_constant(literal(1)) : introduce_truth_var();
       }
       else {
-        t0 = toplevel ? ternarize_constant(arena.make_int(1)) : introduce_int_var();
+        t0 = toplevel ? ternarize_constant(literal(1)) : introduce_arith_var(s);
       }
     }
     switch(s) {
@@ -284,37 +550,26 @@ private:
       case sig::ZMIN: return push_ternary(t0, t1, sig::ZMIN, t2);
       case sig::OR:
       case sig::ZMAX: return push_ternary(t0, t1, sig::ZMAX, t2);
+      // The comparisons are rewritten with `=` and `<=` only (`=.` and `<=.` over real numbers).
       case sig::ZEQ:
       case sig::EQUIV: return push_ternary(t0, t1, sig::ZEQ, t2);
+      case sig::REQ: return push_ternary(t0, t1, sig::REQ, t2);
       // x xor y ~~> t1 = not t2 /\ t1 = (x = y)
       case sig::ZNEQ:
-      case sig::XOR: {
-        if(toplevel) {
-          return push_ternary(ternarize_constant(arena.make_int(0)), t1, sig::ZEQ, t2);
-        }
-        push_ternary(ternarize(mk(sig::NOT, {t0})), t1, sig::ZEQ, t2);
-        return t0;
-      }
+      case sig::XOR: return push_negated(t0, t1, sig::ZEQ, t2, toplevel);
+      case sig::RNEQ: return push_negated(t0, t1, sig::REQ, t2, toplevel);
       case sig::IMPLY: return ternarize(mk(sig::OR, {mk(sig::NOT, {t1}), t2}), toplevel);
-      case sig::ZLEQ: return push_ternary(t0, t1, sig::ZLEQ, t2);
+      case sig::ZLEQ:
+      case sig::RLEQ: return push_ternary(t0, t1, s, t2);
       // x >= y ~~> y <= x
       case sig::ZGEQ: return push_ternary(t0, t2, sig::ZLEQ, t1);
+      case sig::RGEQ: return push_ternary(t0, t2, sig::RLEQ, t1);
       // x > y ~~> !(x <= y)
-      case sig::ZGT: {
-        if(toplevel) {
-          return push_ternary(ternarize_constant(arena.make_int(0)), t1, sig::ZLEQ, t2);
-        }
-        push_ternary(ternarize(mk(sig::NOT, {t0})), t1, sig::ZLEQ, t2);
-        return t0;
-      }
+      case sig::ZGT: return push_negated(t0, t1, sig::ZLEQ, t2, toplevel);
+      case sig::RGT: return push_negated(t0, t1, sig::RLEQ, t2, toplevel);
       // x < y ~~> y > x ~~> !(y <= x)
-      case sig::ZLT: {
-        if(toplevel) {
-          return push_ternary(ternarize_constant(arena.make_int(0)), t2, sig::ZLEQ, t1);
-        }
-        push_ternary(ternarize(mk(sig::NOT, {t0})), t2, sig::ZLEQ, t1);
-        return t0;
-      }
+      case sig::ZLT: return push_negated(t0, t2, sig::ZLEQ, t1, toplevel);
+      case sig::RLT: return push_negated(t0, t2, sig::RLEQ, t1, toplevel);
       case sig::ZTMOD:
       case sig::ZEMOD:
       case sig::ZFMOD:
@@ -383,6 +638,18 @@ private:
       }
       return ternarize_constant(term);
     }
+    else if(arena.is_real(term)) {
+      if(toplevel) {
+        // As an integer, a real number holds when it is different from 0: it is false only if it is exactly 0, and dropped otherwise.
+        auto [lb, ub] = arena.real(term);
+        if(lb == 0 && ub == 0) {
+          conjunction.push_back(Term::boolean(false));
+          return Term::boolean(false);
+        }
+        return Term::boolean(true);
+      }
+      return ternarize_constant(term);
+    }
     else if(arena.is_set(term)) {
       return term;
     }
@@ -439,16 +706,19 @@ public:
 /**
  * The stage `ternarize`: the formula held by `arena` (the conjunction of its roots) is transformed into a conjunction of formulas of this form:
  * 1. `x <op> c` where `c` is a constant.
- * 2. `x = (y <op> z)` where `<op>` is a binary integer operator, either arithmetic or a comparison (`sig::ZEQ`, `sig::ZLEQ`).
+ * 2. `x = (y <op> z)` where `<op>` is a binary arithmetic operator or a comparison (`sig::ZEQ`, `sig::ZLEQ`, and `sig::REQ`, `sig::RLEQ` over real numbers).
+ *    The equality is always written `sig::ZEQ`: the meaning of the constraint is given by `<op>`.
  * This ternary form is used by the lala-pc/PIR solver.
- * In this form, Booleans are integers in {0,1}: `sig::BOOL2INT` is erased and `sig::INT2BOOL(x)` becomes `x != 0`.
+ * In this form, Booleans are integers in {0,1}: `sig::BOOL2INT` is erased and `sig::INT2BOOL(x)` becomes `x != 0`; integers are real numbers: `sig::INT2REAL` is erased.
  * An integer is not a Boolean: in a Boolean context, an integer must be converted with `sig::INT2BOOL` (as in a well-sorted formula, see `is_wellformed`).
  * The roots are replaced by the existentials and the constraints of the ternary form, whose new terms are written in the same arena.
- * The temporary variables are anonymous (`SymID::fresh`), and each constant `k` is a variable `__CONSTANT_<k>` (`constants` are introduced first).
+ * The temporary variables are anonymous (`SymID::fresh`), and each constant `k` is a variable `__CONSTANT_<k>` (`__CONSTANT_R_*` for a real number, see `constant_prefix`); `constants` are introduced first.
+ * `is_using_z` is `true` when the ternary form is interpreted in a store of integers, and `false` in a store of floating-point numbers.
+ * In the latter case, every temporary variable is a real (also the truth values of the predicates), and so are the truth constants `0` and `1`.
  */
 template <class Alloc, class Env = VarEnv<battery::standard_allocator>>
-void ternarize(FormulaArena<Alloc>& arena, const Env& env = Env(), const std::vector<int>& constants = {}) {
-  impl::Ternarizer<Alloc, Env> ternarizer(arena, env);
+void ternarize(FormulaArena<Alloc>& arena, const Env& env = Env(), const std::vector<int>& constants = {}, bool is_using_z = true) {
+  impl::Ternarizer<Alloc, Env> ternarizer(arena, env, is_using_z);
   for(int c : constants) {
     ternarizer.ternarize_constant(arena.make_int(c));
   }
