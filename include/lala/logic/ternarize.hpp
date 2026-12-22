@@ -235,7 +235,7 @@ public:
   }
 
   static bool is_ternary_op(Sig sig) {
-    return sig == ZMAX || sig == ZMIN || sig == ZEQ || sig == ZLEQ || (!is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig) && !is_conversion(sig));
+    return sig == ZMAX || sig == ZMIN || sig == ZEQ || sig == ZLEQ || sig == REQ || sig == RLEQ || (!is_logical(sig) && !is_predicate(sig) && !is_z_modulus(sig) && !is_conversion(sig));
   }
 
 private:
@@ -336,17 +336,63 @@ public:
   }
 
 private:
-  /** Create a unary formula if the ternary formula can be simplified. */
+  /** The real constant `0`, used by real operations whatever the underlying abstract domain. */
+  static F real_zero() {
+    return F::make_real(0.0, 0.0);
+  }
+
+  /** `<=`, `>=`, `<` or `>`, over integers or real numbers. */
+  static bool is_order(Sig sig) {
+    return sig == ZLEQ || sig == ZGEQ || sig == ZLT || sig == ZGT
+        || sig == RLEQ || sig == RGEQ || sig == RLT || sig == RGT;
+  }
+
+  /** The order `sig'` such that `k <sig> x` is `x <sig'> k`. */
+  static Sig converse(Sig sig) {
+    switch(sig) {
+      case ZLEQ: return ZGEQ;
+      case ZGEQ: return ZLEQ;
+      case ZLT: return ZGT;
+      case ZGT: return ZLT;
+      case RLEQ: return RGEQ;
+      case RGEQ: return RLEQ;
+      case RLT: return RGT;
+      case RGT: return RLT;
+      default: return sig;
+    }
+  }
+
+  static bool is_number(const F& f) { return f.is(F::Z) || f.is(F::R); }
+
+  /** Add the unary constraint `x <sig> k` where one of `y`, `z` is the variable `x` and the other is the number `k`, the variable being written first. */
+  void push_bound(F y, Sig sig, F z) {
+    if(is_number(y)) {
+      conjunction.push_back(F::make_binary(z, converse(sig), y));
+    }
+    else {
+      conjunction.push_back(F::make_binary(y, sig, z));
+    }
+  }
+
+  /** Create a unary constraint instead of the ternary constraint `x = (y <sig> z)` when `x` and one of `y`, `z` are constants:
+   * `1 = (y <= k)` is `y <= k`, `0 = (y <= k)` is `y > k`, `1 = (y = k)` is `y = k` (and similarly with `=.` and `<=.`).
+   * The constant `k` keeps its value (an interval for a real), hence the reader of the unary constraint can over-approximate it.
+   * `0 = (y = k)` is not simplified since `!=` is not a bound. */
   bool simplify_to_unary(F x, F y, Sig sig, F z) {
-    /** Unary constraint of the form `1 <=> x <= 5`, `0 <=> x <= 5` or `1 <=> x == 5`   */
-    if(is_constant_var(x) && (is_constant_var(y) || is_constant_var(z)) &&
-      (sig == ZLEQ || (sig == ZEQ && constant_equals(x, 1))))
-    {
-      auto yv = is_constant_var(y) ? constant_of(y) : y;
-      auto zv = is_constant_var(z) ? constant_of(z) : z;
-      if(constant_equals(x, 0)) {
-        conjunction.push_back(F::make_binary(yv, ZGT, zv));
-      }
+    if(!is_constant_var(x) || is_constant_var(y) == is_constant_var(z)) {
+      return false;
+    }
+    bool leq = sig == ZLEQ || sig == RLEQ;
+    bool eq = sig == ZEQ || sig == REQ;
+    F yv = is_constant_var(y) ? constant_of(y) : y;
+    F zv = is_constant_var(z) ? constant_of(z) : z;
+    if((leq || eq) && constant_equals(x, 1)) {
+      push_bound(yv, sig, zv);
+      return true;
+    }
+    if(leq && constant_equals(x, 0)) {
+      push_bound(yv, sig == ZLEQ ? ZGT : RGT, zv);
+      return true;
     }
     return false;
   }
@@ -364,6 +410,16 @@ private:
     /** If the simplification was not possible, we add the ternary constraint. */
     conjunction.push_back(F::make_binary(x, ZEQ, F::make_binary(y, sig, z)));
     return x;
+  }
+
+  /** Create the ternary form of `t0 <=> not (y <sig> z)`: `0 = (y <sig> z)` at toplevel, otherwise `(not t0) = (y <sig> z)`.
+   * Over floating-point numbers, the propagation of `0 = (y <= z)` is `y >= z` (the bound is closed), and `0 = (y = z)` does not prune. */
+  F push_negated(F t0, F y, Sig sig, F z, bool toplevel) {
+    if(toplevel) {
+      return push_ternary(ternarize_constant(create_constant(0)), y, sig, z);
+    }
+    push_ternary(ternarize(F::make_unary(NOT, t0)), y, sig, z);
+    return t0;
   }
 
   F ternarize_unary(const F& f, bool toplevel = false) {
@@ -387,6 +443,36 @@ private:
           return ternarize(F::make_binary(t2, ZNEQ, create_constant(0)), true);
         }
         return t2;
+      }
+      /** -.x ~~> 0 = t +. x
+       * The result of a real operation is a real, whatever the underlying abstract domain.
+       * We directly produce the addition, as `push_ternary` does for `x = y - z` over integers. */
+      case RNEG: {
+        F t = introduce_real_var();
+        push_ternary(ternarize(real_zero()), t, RADD, x);
+        if(toplevel) {
+          return ternarize(F::make_binary(t, ZNEQ, real_zero()), true);
+        }
+        return t;
+      }
+      /** |x| ~~> t1 = -.x /\ t2 = max(x, t1) /\ t2 >=. 0 */
+      case RABS: {
+        F t1 = ternarize(F::make_unary(RNEG, x));
+        F t2 = introduce_real_var();
+        compute(F::make_binary(t2, ZEQ, F::make_binary(x, RMAX, t1)));
+        compute(F::make_binary(t2, RGEQ, real_zero()));
+        if(toplevel) {
+          return ternarize(F::make_binary(t2, ZNEQ, real_zero()), true);
+        }
+        return t2;
+      }
+      /** `int2real(x)` has the value of `x`, only its sort changes. */
+      case INT2REAL: {
+        /** At toplevel, as for an integer variable, `int2real(x)` holds when `x != 0`. */
+        if(toplevel) {
+          return ternarize(F::make_binary(x, ZNEQ, create_constant(0)), true);
+        }
+        return x;
       }
       /** NOT x ~~> ternarize(x = 0) ~~> t = (x = 0) */
       case NOT: {
@@ -462,6 +548,18 @@ private:
         return ternarize(decompose_in_constraint(f), toplevel);
       }
     }
+    /** At toplevel, the order `t <sig> k` between a term `t` and a number `k` is a bound on the variable of `t`, e.g. `x + y <= 5` is `t = (x + y) /\ t <= 5`.
+     * We add it before creating the constants `k` and `1` of the ternary form `1 = (t <= k)`, which would not be used. */
+    if(toplevel && is_order(f.sig()) && is_number(f.seq(0)) != is_number(f.seq(1))) {
+      int term = is_number(f.seq(0)) ? 1 : 0;
+      F t = ternarize(f.seq(term));
+      if(t.is_variable() && !is_constant_var(t)) {
+        push_bound(term == 0 ? t : f.seq(0), f.sig(), term == 0 ? f.seq(1) : t);
+        return t;
+      }
+      /** Otherwise (`t` is a constant), we keep the ternary form below, with the term replaced by `t` to not ternarize it twice. */
+      f = term == 0 ? F::make_binary(t, f.sig(), f.seq(1)) : F::make_binary(f.seq(0), f.sig(), t);
+    }
     /** We introduce a new temporary variable `t0`.
      * The type of `t0` is decided by the return type of the operator and whether we are at toplevel or not.
      */
@@ -470,20 +568,29 @@ private:
     F t2;
     bool almost_ternary = false;
     /** We first handle "almost ternarized" constraint.
-     * If the symbol is already an equality with a variable on one side, we only need to ternarize the other half.
-     * We set t0 to be the variable and proceeds. */
-    if((((f.seq(0).is_variable() || f.seq(0).is_constant()) && f.seq(1).is_binary())
-     ||((f.seq(1).is_variable() || f.seq(1).is_constant()) && f.seq(0).is_binary()))
-     && (f.sig() == EQUIV || f.sig() == ZEQ))
+     * If the symbol is already an equality with a variable (or a constant) on one side, and a function application on the other side, we only need to ternarize the other half.
+     * We set t0 to be the variable and proceeds.
+     * The equality can be over integers (`ZEQ`), Booleans (`EQUIV`) or real numbers (`REQ`): in the ternary form, the result of `x = (y <op> z)` is always written with `ZEQ`, the meaning of the operation being given by `<op>`.
+     * The function application is either binary, or n-ary with an associative symbol (e.g., the sum of a linear constraint), which is split in two halves as in `ternarize_nary`. */
+    auto is_atom = [](const F& g) { return g.is_variable() || g.is_constant(); };
+    auto is_application = [](const F& g) {
+      return g.is_binary() || (g.is(F::Seq) && g.seq().size() > 2 && is_associative(g.sig()));
+    };
+    if(((is_atom(f.seq(0)) && is_application(f.seq(1))) || (is_atom(f.seq(1)) && is_application(f.seq(0))))
+     && (f.sig() == EQUIV || f.sig() == ZEQ || f.sig() == REQ))
     {
-      int left = f.seq(0).is_binary();
-      int right = f.seq(1).is_binary();
+      int right = is_application(f.seq(1)) ? 1 : 0;
+      int left = 1 - right;
       /** If a IN constraint appears on the right side, we decompose it here and immediately call ternarize again. */
       if(f.seq(right).sig() == IN) {
         return ternarize(F::make_binary(f.seq(left), f.sig(), decompose_in_constraint(f.seq(right))), toplevel);
       }
       t0 = ternarize(f.seq(left));
       f = f.seq(right);
+      if(!f.is_binary()) {
+        auto [l, r] = binarize_middle(f);
+        f = F::make_binary(l, f.sig(), r);
+      }
       toplevel = false;
       almost_ternary = true;
     }
@@ -494,7 +601,8 @@ private:
     t2 = booleanize(t2, f.sig());
     if(!almost_ternary) {
     /** We don't need to create t0 for these formulas at toplevel. */
-      if(toplevel && (f.sig() == ZNEQ || f.sig() == XOR || f.sig() == IMPLY || f.sig() == ZGT || f.sig() == ZLT)) {}
+      if(toplevel && (f.sig() == ZNEQ || f.sig() == RNEQ || f.sig() == XOR || f.sig() == IMPLY
+        || f.sig() == ZGT || f.sig() == RGT || f.sig() == ZLT || f.sig() == RLT)) {}
       else if(toplevel) {
         t0 = ternarize_constant(create_constant(1));
       }
@@ -519,35 +627,23 @@ private:
       case ZMAX: return push_ternary(t0, t1, ZMAX, t2);
       case ZEQ:
       case EQUIV: return push_ternary(t0, t1, ZEQ, t2);
+      /** The comparisons are rewritten with `=` and `<=` only, the real ones with `=.` and `<=.`. */
       // x xor y ~~> t1 = not t2 /\ t1 = (x = y)
       case ZNEQ:
-      case XOR: {
-        if(toplevel) {
-          return push_ternary(ternarize_constant(create_constant(0)), t1, ZEQ, t2);
-        }
-        push_ternary(ternarize(F::make_unary(NOT, t0)), t1, ZEQ, t2);
-        return t0;
-      }
+      case XOR: return push_negated(t0, t1, ZEQ, t2, toplevel);
+      case RNEQ: return push_negated(t0, t1, REQ, t2, toplevel);
       case IMPLY: return ternarize(F::make_binary(F::make_unary(NOT, t1), OR, t2), toplevel);
-      case ZLEQ: return push_ternary(t0, t1, ZLEQ, t2);
+      case ZLEQ:
+      case RLEQ: return push_ternary(t0, t1, f.sig(), t2);
       // x >= y ~~> y <= x
       case ZGEQ: return push_ternary(t0, t2, ZLEQ, t1);
+      case RGEQ: return push_ternary(t0, t2, RLEQ, t1);
       // x > y ~~> !(x <= y)
-      case ZGT: {
-        if(toplevel) {
-          return push_ternary(ternarize_constant(create_constant(0)), t1, ZLEQ, t2);
-        }
-        push_ternary(ternarize(F::make_unary(NOT, t0)), t1, ZLEQ, t2);
-        return t0;
-      }
+      case ZGT: return push_negated(t0, t1, ZLEQ, t2, toplevel);
+      case RGT: return push_negated(t0, t1, RLEQ, t2, toplevel);
       // x < y ~~> y > x ~~> !(y <= x)
-      case ZLT: {
-        if(toplevel) {
-          return push_ternary(ternarize_constant(create_constant(0)), t2, ZLEQ, t1);
-        }
-        push_ternary(ternarize(F::make_unary(NOT, t0)), t2, ZLEQ, t1);
-        return t0;
-      }
+      case ZLT: return push_negated(t0, t2, ZLEQ, t1, toplevel);
+      case RLT: return push_negated(t0, t2, RLEQ, t1, toplevel);
       // x mod y ~~> x - y * (x div y)
       case ZTMOD:
       case ZEMOD:
@@ -684,6 +780,7 @@ public:
  * Given a formula `f`, we transform it into a conjunction of formulas of this form:
  * 1. `x <op> c` where `c` is a constant.
  * 2. `x = (y <op> z)` where `<op>` is a binary integer operator, either arithmetic or a comparison (`ZEQ`, `ZLEQ`).
+ * The outer equality of `x = (y <op> z)` is always `ZEQ`, even when the variables are real: it only means that `x` is the result of `y <op> z`, the meaning of the operation is given by `<op>` (e.g., `RADD`) and by the abstract domain (integer or floating-point intervals).
  * This ternary form is used by the lala-pc/PIR solver.
  * In this form, Booleans are integers in {0,1}: `BOOL2INT` is erased and `INT2BOOL(x)` becomes `x != 0`.
  */
