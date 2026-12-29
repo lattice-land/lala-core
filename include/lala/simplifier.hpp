@@ -270,7 +270,7 @@ public:
   }
 
   /** Perform algebraic simplification on the TNF of `arena`: its roots, at the positions given to `initialize_tnf`.
-   * Three rewritings edit a constraint in place (its blocks are not shared): `x = y + y` into `x = y * 2`, the truncated and Euclidean divisions of non-negative numbers into a floor division, and `x = min(x, y)` (resp. `max`) into `1 = (x <= y)` (resp. `1 = (y <= x)`). */
+   * Three rewritings edit a constraint in place (its blocks are not shared): `x = y + y` into `x = y * 2`, the truncated and Euclidean divisions into a floor division when they are equal, and `x = min(x, y)` (resp. `max`) into `1 = (x <= y)` (resp. `1 = (y <= x)`). */
   template <class Alloc2>
   bool algebraic_simplify(FormulaArena<Alloc2>& arena, SimplifierStats& stats) {
     battery::span<const Term> tnf = arena.roots();
@@ -368,8 +368,10 @@ public:
               vstore[x].meet(ONE);
               eliminate(eliminated_formulas, i, stats.eliminated_constraints_by_as());
             }
-            /** x = y tdiv z -> x = y fdiv z and x = y ediv z -> x = y fdiv z (if y >= 0 and z >= 0). */
-            else if((sig == sig::ZTDIV || sig == sig::ZEDIV) && vstore[y].lb() >= 0 && vstore[z].lb() >= 0) {
+            /** x = y ediv z -> x = y fdiv z (if z >= 0).
+             *  x = y tdiv z -> x = y fdiv z (if y >= 0 and z >= 0).
+             * Note that `z = 0` is not a solution of any division. */
+            else if(vstore[z].lb() >= 0 && (sig == sig::ZEDIV || (sig == sig::ZTDIV && vstore[y].lb() >= 0))) {
               Term fdiv = arena.make(sig::ZFDIV, {arena.child(tnf[i], 1, 0), arena.child(tnf[i], 1, 1)});
               arena.children_mut(tnf[i])[1] = fdiv;
             }
