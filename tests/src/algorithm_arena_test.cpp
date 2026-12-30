@@ -40,6 +40,22 @@ namespace {
 
 /* --- eval --- */
 
+/** The constants are folded only if the result is representable. */
+TEST(ArenaEval, NoOverflow) {
+  Builder B;
+  const logic_int big = 1LL << 62;
+  Term sum = B.op(sig::ZADD, {B.k(big), B.k(big)});
+  EXPECT_TRUE(B.same(eval(B.a, sum), B.op(sig::ZADD, {B.k(big), B.k(big)})));
+  Term prod = B.op(sig::ZMUL, {B.k(big), B.k(4)});
+  EXPECT_TRUE(B.same(eval(B.a, prod), B.op(sig::ZMUL, {B.k(4), B.k(big)})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZSUB, {B.k(-big), B.k(big + 1)})), B.op(sig::ZSUB, {B.k(-big), B.k(big + 1)})));
+  Term pow = B.op(sig::ZPOW, {B.k(2), B.k(64)});
+  EXPECT_TRUE(B.same(eval(B.a, pow), B.op(sig::ZPOW, {B.k(2), B.k(64)})));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZADD, {B.k(big), B.k(big - 2)})), B.k(big + (big - 2))));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZMUL, {B.k(1LL << 32), B.k(-3)})), B.k(-3 * (1LL << 32))));
+  EXPECT_TRUE(B.same(eval(B.a, B.op(sig::ZPOW, {B.k(-2), B.k(61)})), B.k(-(1LL << 61))));
+}
+
 TEST(ArenaEval, Logical) {
   Builder B;
   Term p = B.op(sig::ZLEQ, {B.x, B.k(1)});

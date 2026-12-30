@@ -16,11 +16,11 @@ inline bool is_constant_var(Term x) {
   return false;
 }
 
-inline int value_of_constant(Term x) {
+inline logic_int value_of_constant(Term x) {
   assert(is_constant_var(x));
   std::string varname = x.var().str().substr(11);
   varname[0] = varname[0] == 'm' ? '-' : varname[0];
-  return std::stoi(varname);
+  return std::stoll(varname);
 }
 
 /** `x = (y <op> z)` (or `x <=> (y <op> z)`) where `x`, `y` and `z` are variables. */
