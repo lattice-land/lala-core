@@ -633,48 +633,6 @@ std::optional<Term> negate(FormulaArena<Alloc>& arena, Term term) {
 }
 
 namespace impl {
-  /** `true` if `r` is a finite constant: the minimal and maximal values of `logic_int` represent the infinities. */
-  inline bool is_finite_int(logic_int r) {
-    return r != battery::limits<logic_int>::neg_inf() && r != battery::limits<logic_int>::inf();
-  }
-
-  /** Compute `r = a + b` (resp. `a - b`, `a * b` and `a ^ b`) and return `true` if the exact result is a finite constant.
-   * Otherwise `r` is unchanged: the constants must not be folded, and it is up to the abstract domain to over-approximate the result. */
-  inline bool add_fits(logic_int a, logic_int b, logic_int& r) {
-    logic_int k;
-    if(__builtin_add_overflow(a, b, &k) || !is_finite_int(k)) { return false; }
-    r = k;
-    return true;
-  }
-
-  inline bool sub_fits(logic_int a, logic_int b, logic_int& r) {
-    logic_int k;
-    if(__builtin_sub_overflow(a, b, &k) || !is_finite_int(k)) { return false; }
-    r = k;
-    return true;
-  }
-
-  inline bool mul_fits(logic_int a, logic_int b, logic_int& r) {
-    logic_int k;
-    if(__builtin_mul_overflow(a, b, &k) || !is_finite_int(k)) { return false; }
-    r = k;
-    return true;
-  }
-
-  inline bool pow_fits(logic_int a, logic_int b, logic_int& r) {
-    if(b < 0) { return false; }
-    if(a >= -1 && a <= 1) {
-      r = (b == 0 || a == 1) ? 1 : (a == 0 ? 0 : (b % 2 == 0 ? 1 : -1));
-      return true;
-    }
-    logic_int k = 1;
-    for(logic_int i = 0; i < b; ++i) { // at most 63 iterations before an overflow since |a| >= 2.
-      if(!mul_fits(k, a, k)) { return false; }
-    }
-    r = k;
-    return true;
-  }
-
   /** Evaluate the built-in symbol `sig` on its (evaluated) children `cs`: constant folding and the simplifications with neutral and absorbing elements.
    * `original` is the term `sig(cs)` if it already exists. */
   template <class Alloc>
@@ -774,10 +732,8 @@ namespace impl {
         }
         if(sig == sig::ZNEQ) {
           // x + k != k2  -->  x != k2 - k
-          logic_int k;
-          if(children.size() == 2 && is_app_n(arena, children[0], sig::ZADD, 2) && is_bz(arena, children[1]) && is_bz(arena, arena.child(children[0], 1))
-           && impl::sub_fits(arena.to_z(children[1]), arena.to_z(arena.child(children[0], 1)), k)) {
-            return arena.make(sig::ZNEQ, {arena.child(children[0], 0), mk_z(k)});
+          if(children.size() == 2 && is_app_n(arena, children[0], sig::ZADD, 2) && is_bz(arena, children[1]) && is_bz(arena, arena.child(children[0], 1))) {
+            return arena.make(sig::ZNEQ, {arena.child(children[0], 0), mk_z(arena.to_z(children[1]) - arena.to_z(arena.child(children[0], 1)))});
           }
           // k != -x  -->  -k != x
           if(children.size() == 2 && is_bz(arena, children[0]) && is_app_n(arena, children[1], sig::ZNEG, 1) && arena.child(children[1], 0).is_var()) {
@@ -798,9 +754,7 @@ namespace impl {
       case sig::ZMAX: if(is_binary_z(arena, children)) { return mk_z(battery::max(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
       case sig::ZNEG: {
         if(children.size() == 1 && is_bz(arena, children[0])) {
-          logic_int k;
-          if(impl::sub_fits(0, arena.to_z(children[0]), k)) { return mk_z(k); }
-          break;
+          return mk_z(-arena.to_z(children[0]));
         }
         if(children.size() == 1 && is_app_n(arena, children[0], sig::ZNEG, 1)) {
           return arena.child(children[0], 0);
@@ -814,9 +768,10 @@ namespace impl {
         battery::vector<Term, Alloc> residual(arena.get_allocator());
         logic_int acc = add ? 0 : 1;
         for(size_t i = 0; i < children.size(); ++i) {
-          // The constants whose sum (or product) is not representable are not folded.
-          if(!is_bz(arena, children[i])
-           || !(add ? impl::add_fits(acc, arena.to_z(children[i]), acc) : impl::mul_fits(acc, arena.to_z(children[i]), acc))) {
+          if(is_bz(arena, children[i])) {
+            acc = add ? acc + arena.to_z(children[i]) : acc * arena.to_z(children[i]);
+          }
+          else {
             residual.push_back(children[i]);
           }
         }
@@ -838,10 +793,7 @@ namespace impl {
         return make_or_reuse(arena, sig, residual, original);
       }
       case sig::ZSUB: {
-        logic_int k;
-        if(is_binary_bz(arena, children)) {
-          if(impl::sub_fits(arena.to_z(children[0]), arena.to_z(children[1]), k)) { return mk_z(k); }
-        }
+        if(is_binary_bz(arena, children)) { return mk_z(arena.to_z(children[0]) - arena.to_z(children[1])); }
         else if(children.size() == 2 && is_bz(arena, children[1]) && arena.to_z(children[1]) == 0) { return children[0]; }
         else if(children.size() == 2 && is_bz(arena, children[0]) && arena.to_z(children[0]) == 0) { return arena.make(sig::ZNEG, {children[1]}); }
         break;
@@ -870,10 +822,7 @@ namespace impl {
       case sig::ZCMOD: if(is_binary_z(arena, children) && arena.int_value(children[1]) != 0) { return mk_z(battery::cmod(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
       case sig::ZEMOD: if(is_binary_z(arena, children) && arena.int_value(children[1]) != 0) { return mk_z(battery::emod(arena.int_value(children[0]), arena.int_value(children[1]))); } break;
       case sig::ZPOW: {
-        logic_int k;
-        if(is_binary_bz(arena, children)) {
-          if(impl::pow_fits(arena.to_z(children[0]), arena.to_z(children[1]), k)) { return mk_z(k); }
-        }
+        if(is_binary_bz(arena, children)) { return mk_z(battery::ipow(arena.to_z(children[0]), arena.to_z(children[1]))); }
         else if(children.size() == 2 && is_bz(arena, children[1]) && arena.to_z(children[1]) == 0) { return mk_z(1); }
         break;
       }
