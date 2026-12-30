@@ -324,8 +324,10 @@ public:
             /** k = y * y -> y \in [-n,n] (if n * n = k), false (otherwise).
              * This is an over-approximation, thus we cannot eliminate the constraint. */
             else if(x_is_c && y == z) {
-              auto n = battery::iroots_up(vstore[x].lb().load(), 2);
-              if(n * n == vstore[x].lb()) {
+              auto k = vstore[x].lb().load();
+              // `n * n` overflows if `k` is close to the maximal value and is not a perfect square, so we round down.
+              auto n = k < 0 ? decltype(k){0} : battery::iroots_down(k, 2);
+              if(n * n == k) {
                 has_changed |= vstore[y].meet(universe_type(-n, n));
               }
               else {
@@ -446,7 +448,7 @@ public:
           case sig::ZLEQ: {
             /** x = (x <= k) -> x = 0 (k < 0), x = 1 (k > 0), false (k = 0) */
             if(x == y && z_is_c) {
-              int k = vstore[z].lb();
+              auto k = vstore[z].lb().load();
               if(k < 0) {
                 vstore[x].meet(ZERO);
               }
@@ -460,7 +462,7 @@ public:
             }
             /** x = (k <= x) -> x = 0 (k > 1), x = 1 (k <= 1), true (k = 1). */
             else if(x == z && y_is_c) {
-              int k = vstore[y].lb();
+              auto k = vstore[y].lb().load();
               if(k > 1) {
                 vstore[x].meet(ZERO);
               }
