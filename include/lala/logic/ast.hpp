@@ -1432,8 +1432,14 @@ public:
       case TermKind::BIG_INT: printf("%lld", int_value(term)); break;
       case TermKind::REAL: {
         auto [lb, ub] = real(term);
-        if(lb == ub) { printf("%.50lf", lb); }
-        else { printf("[%.50lf..%.50lf]", lb, ub); }
+        if(lb == ub) { battery::print(lb); }
+        else {
+          printf("[");
+          battery::print(lb);
+          printf("..");
+          battery::print(ub);
+          printf("]");
+        }
         break;
       }
       case TermKind::SET: {

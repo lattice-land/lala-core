@@ -588,12 +588,28 @@ TEST(FormulaArena, Print) {
     "% (ak_x ≤ 268435455) ∧ \n"
     "% (ak_x ≥ -268435457) ∧ \n"
     "% (ak_x ∈ {[1..3], 7}) ∧ \n"
-    "% (int2real(ak_x) ≤. [1.25000000000000000000000000000000000000000000000000..1.50000000000000000000000000000000000000000000000000]) ∧ \n"
+    "% (int2real(ak_x) ≤. [1.25..1.5]) ∧ \n"
     "% (ak_b ⇔ (true ∨ ¬(ak_c))) ∧ \n"
     "% (ak_x + -5 + (ak_x * ak_y)) ∧ \n"
     "% search(input_order, indomain_min, ak_x) ∧ \n"
     "% minimize(ak_x) ∧ \n"
     "% (ak_s ⊆ {}))");
+}
+
+/** The reals are printed exactly, otherwise the interval printed might not contain the real number. */
+TEST(FormulaArena, PrintReals) {
+  auto printed = [](double lb, double ub) {
+    Arena a;
+    Term term = a.make_real(lb, ub);
+    ::testing::internal::CaptureStdout();
+    a.print(term, false);
+    return ::testing::internal::GetCapturedStdout();
+  };
+  const double inf = std::numeric_limits<double>::infinity();
+  EXPECT_EQ(printed(-2.5, -2.5), "-2.5");
+  EXPECT_EQ(printed(0.1, 1), "[0.1000000000000000055511151231257827021181583404541015625..1]");
+  EXPECT_EQ(std::stod(printed(1e-60, 1e-60)), 1e-60);
+  EXPECT_EQ(printed(-inf, inf), "[-inf..inf]");
 }
 
 /** A block cannot start beyond `Term::MAX_OFFSET` words (4 GiB): this is an exception and not an assertion, otherwise the offset would silently wrap around in a release build. */
