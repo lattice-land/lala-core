@@ -89,7 +89,7 @@ struct Sort {
       }
     }
     else {
-      u.lb().print();
+      u.print_lb(); // not `u.lb().print()`, because a bound does not know if it represents an integer or a real number.
     }
   }
 };

@@ -194,6 +194,9 @@ public:
     return true;
   }
 
+  CUDA NI void print_lb() const { lb().print(); }
+  CUDA NI void print_ub() const { ub().print(); }
+
   CUDA NI void print() const {
     printf("{");
     bool comma_needed = false;
